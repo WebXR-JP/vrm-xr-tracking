@@ -22,7 +22,7 @@ npm install @webxr-jp/vrm-xr-tracking
 ```
 
 peerDependencies: `three`, `@pixiv/three-vrm`, `@pixiv/three-vrm-animation`。
-フック（`@webxr-jp/vrm-xr-tracking/react`）を使うときは `react`, `@react-three/fiber`, `@react-three/xr` も必要です。
+フック（`@webxr-jp/vrm-xr-tracking/react`）を使うときは `react`, `@react-three/fiber`（v10）, `@react-three/xr` も必要です。
 
 ## 使い方
 
@@ -40,7 +40,7 @@ function TrackedAvatar({ vrm }: { vrm: VRM }) {
   const transformsRef = useVRControllerPositions()
 
   useFrame((state, delta) => {
-    const camera = state.gl.xr.getCamera()
+    const camera = state.renderer.xr.getCamera()
     const head = extractHeadRotationFromCamera(vrm, camera.quaternion)
     applyUpperBodyRotation(vrm, head.yaw, head.pitch, head.roll)
 

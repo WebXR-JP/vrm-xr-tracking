@@ -1,5 +1,5 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { useFrame } from '@react-three/fiber'
+import { useFrame } from '@react-three/fiber/legacy'
 import { type RefObject, useRef } from 'react'
 import { Euler, type Group, Quaternion, Vector3 } from 'three'
 import {
@@ -128,7 +128,7 @@ export function TrackedAvatar({
   useFrame((state, delta) => {
     const group = groupRef.current
     if (!group) return
-    const camera = state.gl.xr.isPresenting ? state.gl.xr.getCamera() : state.camera
+    const camera = state.renderer.xr.isPresenting ? state.renderer.xr.getCamera() : state.camera
 
     if (eyeHeightRef.current === null) {
       vrm.scene.updateMatrixWorld(true)
@@ -149,9 +149,9 @@ export function TrackedAvatar({
     // 一人称で頭の中が映らないよう、VR の間（と確認ページの「目から」）は頭（髪ごと）を縮めて隠す
     vrm.humanoid
       .getRawBoneNode('head')
-      ?.scale.setScalar(state.gl.xr.isPresenting || firstPerson ? 0 : 1)
+      ?.scale.setScalar(state.renderer.xr.isPresenting || firstPerson ? 0 : 1)
 
-    const sim = state.gl.xr.isPresenting ? null : simRef.current
+    const sim = state.renderer.xr.isPresenting ? null : simRef.current
     if (sim) {
       // ユーザーは -Z を向いて立っている。体を頭の真下に置き、目の高さを頭に合わせる
       group.scale.setScalar(sim.headPosition.y / eyeHeightRef.current)
@@ -181,7 +181,7 @@ export function TrackedAvatar({
         fromGrip,
       })
       applyHandRotationFromTransform(vrm, left, right, IDENTITY)
-    } else if (state.gl.xr.isPresenting) {
+    } else if (state.renderer.xr.isPresenting) {
       // 目の高さを HMD に合わせ、体を頭の真下で頭の向きへ回す（VRM 1.0 は +Z 向きなので π 足す）
       group.scale.setScalar(camera.position.y / eyeHeightRef.current)
       group.position.set(camera.position.x, 0, camera.position.z)
@@ -210,10 +210,10 @@ export function TrackedAvatar({
         toFingerCurlData(handFingersOf(sim.hands.left), handFingersOf(sim.hands.right), _curlData),
         delta,
       )
-    } else if (state.gl.xr.isPresenting) {
-      const session = state.gl.xr.getSession()
-      const frame = state.gl.xr.getFrame()
-      const space = state.gl.xr.getReferenceSpace()
+    } else if (state.renderer.xr.isPresenting) {
+      const session = state.renderer.xr.getSession()
+      const frame = state.renderer.xr.getFrame()
+      const space = state.renderer.xr.getReferenceSpace()
       const read: Record<'left' | 'right', HandFingers> = { left: null, right: null }
       if (session && frame && space) {
         for (const source of session.inputSources) {

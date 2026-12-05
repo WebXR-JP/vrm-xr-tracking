@@ -1,5 +1,5 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { useFrame } from '@react-three/fiber'
+import { useFrame } from '@react-three/fiber/legacy'
 import { type RefObject, useMemo, useRef } from 'react'
 import { ArrowHelper, Color, type InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three'
 import { useVRControllerPositions } from '../src/react'
@@ -84,7 +84,7 @@ export function HandGizmos({ vrm, simRef, onMetrics }: Props) {
   )
 
   useFrame((state, delta) => {
-    const sim = state.gl.xr.isPresenting ? null : simRef.current
+    const sim = state.renderer.xr.isPresenting ? null : simRef.current
     const metrics: HandMetrics = { left: null, right: null }
     let jointCount = 0
 

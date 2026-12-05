@@ -1,6 +1,8 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { OrbitControls } from '@react-three/drei'
-import { Canvas } from '@react-three/fiber'
+import { OrbitControls } from '@react-three/drei/legacy'
+// ADR: npm 版の @react-three/xr@^6.6.32 が内部で state.gl を参照し、dev/loadVRM.ts も
+// GLSL ベースの既定 MToonMaterial を使うため、確認ページは /legacy エントリーを利用する
+import { Canvas } from '@react-three/fiber/legacy'
 import { createXRStore, XR } from '@react-three/xr'
 import {
   type ChangeEvent,
@@ -386,9 +388,8 @@ export function App() {
           })}
         </div>
       </div>
-      <Canvas camera={{ position: [1.2, 1.6, -2.2] }}>
+      <Canvas background="#1e1f24" camera={{ position: [1.2, 1.6, -2.2] }}>
         <XR store={store}>
-          <color attach="background" args={['#1e1f24']} />
           <ambientLight intensity={0.8} />
           <directionalLight position={[1, 3, 2]} intensity={1.5} />
           <gridHelper args={[10, 10]} />

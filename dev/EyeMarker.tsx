@@ -1,4 +1,4 @@
-import { Line } from '@react-three/drei'
+import { Line } from '@react-three/drei/legacy'
 import { useMemo } from 'react'
 import type { Vector3 } from 'three'
 import { INPUT_COLOR } from './HandGizmos'

@@ -1,5 +1,5 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { useThree } from '@react-three/fiber'
+import { useThree } from '@react-three/fiber/legacy'
 import { useEffect } from 'react'
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three'
 
