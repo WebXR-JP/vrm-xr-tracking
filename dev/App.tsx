@@ -1,8 +1,4 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { OrbitControls } from '@react-three/drei/legacy'
-// ADR: npm 版の @react-three/xr@^6.6.32 が内部で state.gl を参照し、dev/loadVRM.ts も
-// GLSL ベースの既定 MToonMaterial を使うため、確認ページは /legacy エントリーを利用する
-import { Canvas } from '@react-three/fiber/legacy'
 import { createXRStore, XR } from '@react-three/xr'
 import {
   type ChangeEvent,
@@ -21,6 +17,7 @@ import { AVATAR_COLOR, HandGizmos, type HandMetrics, INPUT_COLOR } from './HandG
 import { HeadControls } from './HeadControls'
 import { loadVRMFromFile, loadVRMFromURL } from './loadVRM'
 import { POSE_PRESETS, SIDES } from './poses'
+import { Canvas, OrbitControls } from './r3f'
 import { parseAttributes, type ReplayData, readReplay } from './replay'
 import { buildSimFrame, eyePositionOf, type SimFrame } from './simulation'
 import { mutedStyle, sectionStyle } from './styles'

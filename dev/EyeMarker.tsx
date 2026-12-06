@@ -1,7 +1,7 @@
-import { Line } from '@react-three/drei/legacy'
 import { useMemo } from 'react'
 import type { Vector3 } from 'three'
 import { INPUT_COLOR } from './HandGizmos'
+import { Line } from './r3f'
 
 type Props = {
   /** ユーザーの目（カメラが来る場所）のワールド位置 */

@@ -1,9 +1,9 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { useFrame } from '@react-three/fiber/legacy'
 import { type RefObject, useMemo, useRef } from 'react'
 import { ArrowHelper, Color, type InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three'
 import { useVRControllerPositions } from '../src/react'
 import { SIDES, type Side } from './poses'
+import { getXRManager, useFrame } from './r3f'
 import type { SimFrame } from './simulation'
 
 /** 左右それぞれの、アバターの手と本当の手の向きの差（度） */
@@ -84,7 +84,7 @@ export function HandGizmos({ vrm, simRef, onMetrics }: Props) {
   )
 
   useFrame((state, delta) => {
-    const sim = state.renderer.xr.isPresenting ? null : simRef.current
+    const sim = getXRManager(state)?.isPresenting ? null : simRef.current
     const metrics: HandMetrics = { left: null, right: null }
     let jointCount = 0
 
