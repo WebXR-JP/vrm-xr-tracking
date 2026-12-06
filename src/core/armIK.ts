@@ -53,6 +53,26 @@ function computeHandWorldRotation(
 }
 
 /**
+ * XROrigin のローカル座標（コントローラーや HMD の位置）をワールド座標にする
+ * XROrigin の位置か回転が無ければ、そのまま写す
+ * @param out 結果を書く先（省略すると新しく作る）
+ */
+export function xrLocalToWorldPosition(
+  localPos: Vector3,
+  {
+    xrOriginWorldPos,
+    xrOriginWorldQuat,
+    xrOriginScale = 1,
+  }: Pick<ArmIKOptions, 'xrOriginWorldPos' | 'xrOriginWorldQuat' | 'xrOriginScale'> = {},
+  out: Vector3 = new Vector3(),
+): Vector3 {
+  out.copy(localPos)
+  if (!xrOriginWorldPos || !xrOriginWorldQuat) return out
+  // ローカル座標にスケールを適用後、XROriginの回転で回転させ、位置を加算
+  return out.multiplyScalar(xrOriginScale).applyQuaternion(xrOriginWorldQuat).add(xrOriginWorldPos)
+}
+
+/**
  * 腕IKを適用する（ControllerTransformを使用）
  * useVRControllerPositionsの結果を直接使用する
  */
@@ -63,18 +83,8 @@ export function applyArmIKFromTransform(
   sceneWorldQuat: Quaternion,
   { xrOriginWorldPos, xrOriginWorldQuat, xrOriginScale = 1, fromGrip = false }: ArmIKOptions = {},
 ): void {
-  // XROrigin変換がある場合、ローカル座標をワールド座標に変換
-  const toWorldPosition = (localPos: Vector3): Vector3 => {
-    if (!xrOriginWorldPos || !xrOriginWorldQuat) {
-      return localPos.clone()
-    }
-    // ローカル座標にスケールを適用後、XROriginの回転で回転させ、位置を加算
-    return localPos
-      .clone()
-      .multiplyScalar(xrOriginScale)
-      .applyQuaternion(xrOriginWorldQuat)
-      .add(xrOriginWorldPos)
-  }
+  const toWorldPosition = (localPos: Vector3): Vector3 =>
+    xrLocalToWorldPosition(localPos, { xrOriginWorldPos, xrOriginWorldQuat, xrOriginScale })
 
   const solveArm = (transform: ControllerTransform | null, isLeft: boolean): void => {
     const humanoid = vrm.humanoid

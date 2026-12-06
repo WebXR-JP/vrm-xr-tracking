@@ -1,4 +1,5 @@
 export * from './core/armIK.js'
+export * from './core/bodyYaw.js'
 export * from './core/controllerPose.js'
 export * from './core/fingerCurl.js'
 export * from './core/fingerSpread.js'
