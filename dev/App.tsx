@@ -1,6 +1,4 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { OrbitControls } from '@react-three/drei'
-import { Canvas } from '@react-three/fiber'
 import { createXRStore, XR } from '@react-three/xr'
 import {
   type ChangeEvent,
@@ -19,6 +17,7 @@ import { AVATAR_COLOR, HandGizmos, type HandMetrics, INPUT_COLOR } from './HandG
 import { HeadControls } from './HeadControls'
 import { loadVRMFromFile, loadVRMFromURL } from './loadVRM'
 import { POSE_PRESETS, SIDES } from './poses'
+import { Canvas, OrbitControls } from './r3f'
 import { parseAttributes, type ReplayData, readReplay } from './replay'
 import { buildSimFrame, eyePositionOf, type SimFrame } from './simulation'
 import { mutedStyle, sectionStyle } from './styles'
