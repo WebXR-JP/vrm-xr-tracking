@@ -74,21 +74,17 @@ describe('computeFingerCurls', () => {
 })
 
 describe('getFingerCurl', () => {
-  it('指ごとの値があればそれ、無ければ手の値', () => {
+  it('指ごとの値を取得し、未指定の側は開いた手（0）を返す', () => {
     const curl = {
-      left: 0.2,
-      right: 0.8,
       fingers: { right: { thumb: 0, index: 1, middle: 0.5, ring: 0.5, little: 0.5 } },
     }
     expect(getFingerCurl(curl, 'right', 'index')).toBe(1)
     expect(getFingerCurl(curl, 'right', 'thumb')).toBe(0)
-    expect(getFingerCurl(curl, 'left', 'index')).toBe(0.2)
+    expect(getFingerCurl(curl, 'left', 'index')).toBe(0)
   })
 
   it('壊れた値は開いた手にする', () => {
     const curl = {
-      left: 0,
-      right: 0,
       fingers: { left: { thumb: Number.NaN, index: 2, middle: -1, ring: 0, little: 0 } },
     }
     expect(getFingerCurl(curl, 'left', 'thumb')).toBe(0)

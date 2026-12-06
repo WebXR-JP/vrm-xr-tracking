@@ -6,12 +6,13 @@ WebXR の HMD とコントローラー（またはハンドトラッキング）
 
 ## できること
 
-- **腕の IK**: コントローラーの位置へ肩・肘・手首を合わせる（Two-Bone IK、肘は重力方向へ逃がす）
-- **手の向き**: コントローラーの grip とハンドトラッキングの wrist の向きを手首のボーンへ当てる
-- **握りの中心 → 手首**: `gripSpace` の原点（握りこぶしの中心）に手首を合わせると手が前に出るので、手首まで戻した点を IK の目標にする（`fromGrip`）
+- **トラッカー抽象化と合成**: `TrackingInputSource`（WebXR 入力、外部 FBT トラッカー向け `createTrackerSource`、優先度順合成 `createCompositeTrackingSource`）で 6DoF / 3DoF 姿勢を正規化し、部位ロールごとの `TrackingFrame` へ揃えて扱う
+- **腕の IK**: 手の姿勢へ肩・肘・手首を合わせる（Two-Bone IK、肘は重力方向へ逃がす）
+- **手の向き**: 正規化済みの手首姿勢を VRM 1.0 手首ボーンへ当てる（`applyHandRotation`）
+- **握りの中心 → 手首**: `gripSpace` の原点（握りこぶしの中心）に手首を合わせると手が前に出るので、入力層（`createWebXRTrackingSource` の `gripToWristOffset`）で手首位置へ正規化する
 - **上半身と腰**: 頭の向きを背骨・胸・頭に分けて回し、下を向くと背中を spine・chest・upperChest の 3 か所でなめらかな弧に曲げ（upperChest が無いアバターでは chest に足す）、残りの傾きの一部を首（neck）に持たせる（曲げる量は `applyUpperBodyRotation` の 5 つ目の引数 `TorsoBendConfig` で差し替えられる。既定は `DEFAULT_TORSO_BEND`。`upperChest`・`neck` も毎フレーム書く）。腰はアバターの目がカメラの位置に来るところへ置く（下を向くと腰が後ろへ逃げて足元が見える）。胸を視界の外へ出すため、下を向いたときは体を最大 12cm 後ろへ引き（`TorsoBendConfig.pullBack`）、腰を最大 6cm 落として屈伸する（`TorsoBendConfig.kneeDrop`）。その分アバターの目はカメラより後ろ・下へずれる（`pullBack: 0`・`kneeDrop: 0` で目がカメラに一致する）。`updateHipsFromHeadTracking` の 6 つ目の引数に `applyUpperBodyRotation` と同じ config を渡す。しゃがみ・屈伸では、足が床に残る角度で膝を曲げる（`computeKneeBendAngles`。腰の落ちた量から遊び `KNEE_BEND_DEADZONE` を引き、曲げ始めは `KNEE_BEND_SOFTNESS` でなめらかに立ち上げる。遊び以下に戻ると脚をまっすぐに戻す。`updateHipsFromHeadTracking` は `applyUpperBodyRotation` の後に呼ぶ）
 - **キャリブレーション**: アバターの目の位置へ XROrigin を合わせる。床の原点が遅れて確定するランタイム（Pico など）向けに、姿勢が落ち着くまで待つ判定も含む
-- **指の曲げ**: 0〜1 の値で指を握る（アニメーションと重ねても曲がりが溜まらない）。ハンドトラッキングでは関節から指ごとの曲がりを求めて、1 本ずつ曲げる（`readHandFingerCurls`）
+- **指の曲げ**: 指ごとの 0〜1 の値（`FingerCurlData.fingers`）で指を握る（アニメーションと重ねても曲がりが溜まらない）。ハンドトラッキングでは関節から指ごとの曲がり・開きを求め、コントローラー入力ではトリガー・グリップ・親指ボタンから指の形を合成する
 
 VRM 0.x には対応していません。0.x のモデルは読み込む前に 1.0 へ変換してください。
 
@@ -22,37 +23,47 @@ npm install @webxr-jp/vrm-xr-tracking
 ```
 
 peerDependencies: `three`, `@pixiv/three-vrm`, `@pixiv/three-vrm-animation`。
-フック（`@webxr-jp/vrm-xr-tracking/react`）を使うときは `react`, `@react-three/fiber`（v10）, `@react-three/xr` も必要です。
+フック（`@webxr-jp/vrm-xr-tracking/react`）を使うときは `react`, `@react-three/fiber`（v10）も必要です。
 
 ## 使い方
 
 ```tsx
 import {
-  applyArmIKFromTransform,
-  applyHandRotationFromTransform,
+  applyArmIK,
+  applyHandRotation,
   applyUpperBodyRotation,
+  createTrackerSource,
   extractHeadRotationFromCamera,
 } from '@webxr-jp/vrm-xr-tracking'
-import { useVRControllerPositions } from '@webxr-jp/vrm-xr-tracking/react'
+import {
+  useFingerCurl,
+  useTrackingInput,
+  useWebXRTrackingSource,
+} from '@webxr-jp/vrm-xr-tracking/react'
 
 function TrackedAvatar({ vrm }: { vrm: VRM }) {
-  // 左右のコントローラーと HMD の位置・回転（XROrigin のローカル座標）
-  const transformsRef = useVRControllerPositions()
+  // WebXR 入力ソース（HMD・コントローラー／ハンドトラッキング）
+  const webxr = useWebXRTrackingSource()
+  // 外部トラッカーを合成したい場合は createTrackerSource() 等を並べる
+  const frameRef = useTrackingInput([webxr])
+  const { updateFingerCurl } = useFingerCurl({ vrm })
 
   useFrame((state, delta) => {
     const camera = state.renderer.xr.getCamera()
     const head = extractHeadRotationFromCamera(vrm, camera.quaternion)
     applyUpperBodyRotation(vrm, head.yaw, head.pitch, head.roll)
 
-    const { leftController, rightController } = transformsRef.current
-    vrm.scene.updateWorldMatrix(true, true)
-    const sceneWorldQuat = vrm.scene.getWorldQuaternion(new Quaternion())
-    applyArmIKFromTransform(vrm, leftController, rightController, sceneWorldQuat, {
-      xrOriginWorldPos, // XROrigin のワールド位置
-      xrOriginWorldQuat, // XROrigin のワールド回転
-      fromGrip: true, // コントローラーの位置を握りの中心として扱う
-    })
-    applyHandRotationFromTransform(vrm, leftController, rightController, xrOriginWorldQuat)
+    const frame = frameRef.current
+    if (frame) {
+      vrm.scene.updateWorldMatrix(true, true)
+      const sceneWorldQuat = vrm.scene.getWorldQuaternion(new Quaternion())
+      applyArmIK(vrm, frame.trackers, sceneWorldQuat, {
+        position: xrOriginWorldPos, // XROrigin のワールド位置
+        rotation: xrOriginWorldQuat, // XROrigin のワールド回転
+      })
+      applyHandRotation(vrm, frame.trackers, xrOriginWorldQuat)
+      updateFingerCurl(frame.fingers, delta)
+    }
     vrm.update(delta)
   })
 
@@ -87,7 +98,7 @@ npm run typecheck
 - **実機のログで試す**: XRift が Sentry に送っているログ（xr input snapshot・tracking calibration）の属性を貼ると、その端末の手の形で見本のポーズを取ります。端末の wrist が仕様からどれだけずれているかと、指ごとの曲がりも出ます（アバターの指も曲がります）
 
 - VR 機材が無いときは [IWER](https://github.com/meta-quest/immersive-web-emulation-runtime)（Quest 3 のエミュレーター）が自動で入ります。画面の DevUI でコントローラーを動かせます
-- 「握りの中心から手首へ戻す（fromGrip）」で、コントローラーのときの手首の合わせ方を切り替えて見比べられます
+- 「握りの中心から手首へ戻す（gripToWristOffset）」で、コントローラーのときの手首の合わせ方を切り替えて見比べられます
 - `?vrm=<URL>` で最初から読み込めます。`dev/public/local/` に置いたファイルは `?vrm=/local/<名前>.vrm` で読めます（このフォルダは git に入りません）
 - 実機で見るときは、同じネットワークのヘッドセットのブラウザから開いてください（WebXR には HTTPS が要ります）
 

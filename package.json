@@ -56,15 +56,11 @@
     "@pixiv/three-vrm": "^3.0.0",
     "@pixiv/three-vrm-animation": "^3.0.0",
     "@react-three/fiber": "^10.0.0-alpha.0",
-    "@react-three/xr": "^6.0.0",
     "react": "^19.0.0",
     "three": ">=0.176.0"
   },
   "peerDependenciesMeta": {
     "@react-three/fiber": {
-      "optional": true
-    },
-    "@react-three/xr": {
       "optional": true
     },
     "react": {

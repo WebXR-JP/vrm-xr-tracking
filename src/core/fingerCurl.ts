@@ -159,18 +159,18 @@ export function createFingerCurlStates(): WeakMap<Object3D, BoneCurlState> {
   return new WeakMap()
 }
 
-/** その指の曲がり（指ごとの値があればそれ、無ければ手の値） */
+/** 指定した側の指の曲がり（0〜1）を取得する。指定が無ければ開いた手（0）を返す */
 export function getFingerCurl(
   curl: FingerCurlData,
   side: 'left' | 'right',
   finger: FingerName,
 ): number {
-  return clampFingerCurl(curl.fingers?.[side]?.[finger] ?? curl[side])
+  return clampFingerCurl(curl.fingers[side]?.[finger] ?? 0)
 }
 
 /**
  * 指の曲がりをアバターに当てる。アニメーションの更新の後、vrm.update の前に呼ぶ
- * @param curl 左右の曲がり（0=開く、1=握る）。指ごとの値（fingers）があればそれを使う。
+ * @param curl 左右の指ごとの曲がり（0=開く、1=握る）と開き。
  *   開き（spread）があれば、指の根元を横にも開く
  */
 export function applyFingerCurl(
@@ -189,11 +189,10 @@ export function applyFingerCurl(
       const bone = humanoid.getNormalizedBoneNode(joint.bone)
       if (!bone) continue
       const value = getFingerCurl(curl, side, joint.finger)
-      // 親指の付け根は、手のひらの前へ回り込む向きに回す（指の軸回りに倒すだけでは回り込まない）。
-      // 指ごとの値（ハンドトラッキング）があるときだけ。コントローラーのグリップでは今までどおり
-      // （持った物やコントローラーに親指がめり込まないように）
+      // 親指の付け根は、指の軸回りに倒すだけでは手のひらの前へ回り込まないため、
+      // ThumbProximal の基本姿勢から求めた軸と角度を使う（ThumbProximal が無ければ既定軸へフォールバック）
       const opposition =
-        joint.bone === `${side}ThumbMetacarpal` && curl.fingers?.[side]
+        joint.bone === `${side}ThumbMetacarpal` && curl.fingers[side]
           ? getCachedThumbOpposition(humanoid, side)
           : null
       if (opposition) {

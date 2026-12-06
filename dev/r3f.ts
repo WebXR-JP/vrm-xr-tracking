@@ -1,6 +1,6 @@
 // ADR: npm 版の @react-three/xr@^6.6.32 が内部で state.gl を参照し、dev/loadVRM.ts も
 // GLSL ベースの既定 MToonMaterial を使うため、確認ページは /legacy エントリーを利用する
-import type { XRManagerLike } from '../src/core/vrTransforms'
+import type { XRManagerLike } from '../src'
 
 export { Line, OrbitControls } from '@react-three/drei/legacy'
 export { Canvas, useFrame, useThree } from '@react-three/fiber/legacy'

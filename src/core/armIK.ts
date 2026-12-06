@@ -1,142 +1,107 @@
 import type { VRM } from '@pixiv/three-vrm'
 import { Quaternion, Vector3 } from 'three'
-import type { ControllerTransform } from './types.js'
-import {
-  applyGripRotationToBone,
-  getControllerRotationOffset,
-  getGripLocalOffset,
-  gripToWristPosition,
-  HAND_TRACKING_ROTATION_OFFSET_LEFT,
-  HAND_TRACKING_ROTATION_OFFSET_RIGHT,
-  solveTwoBoneIK,
-} from './vrIK.js'
+import type { TrackerPose, TrackerRole, TrackingSpaceTransform } from './types.js'
+import { applyWorldRotationToBone, solveTwoBoneIK, VRM_FACING_OFFSET } from './vrIK.js'
 
-export type ArmIKOptions = {
-  /** XROriginのワールド座標（ローカル→ワールド変換用） */
-  xrOriginWorldPos?: Vector3
-  /** XROriginのワールド回転（ローカル→ワールド変換用） */
-  xrOriginWorldQuat?: Quaternion
-  /** XROriginグループのスケール（heightRatio、デフォルト1） */
-  xrOriginScale?: number
-  /**
-   * 位置がコントローラーの握りの中心（gripSpace）のとき true。
-   * 手首をそこへ合わせると手が前に出るので、手の向きに沿って手首まで戻した点を目標にする
-   * （ハンドトラッキングは wrist の関節そのものなので戻さない）
-   */
-  fromGrip?: boolean
-}
-
+const _worldPos = new Vector3()
 const _handWorldQuat = new Quaternion()
-const _gripLocalOffset = new Vector3()
-const _worldScale = new Vector3()
 
 /**
- * 手のボーンに当てるワールド回転を求める（ControllerTransformを使用）
- * @param xrOriginWorldQuat XROriginのワールド回転（ローカル→ワールド変換用）
+ * トラッキング空間（XROrigin ローカル）の位置をワールド座標に変換する。
+ * `space.position` または `space.rotation` が省略されている場合は `localPos` をそのまま複製する。
+ *
+ * @param localPos - トラッキング空間ローカルの位置（m）。
+ * @param space - トラッキング空間のワールド変換。
+ * @param out - 結果を書き込む先。省略時は新規生成する。
+ * @returns ワールド座標の位置（m）。
  */
-function computeHandWorldRotation(
-  transform: ControllerTransform,
-  isLeft: boolean,
-  xrOriginWorldQuat: Quaternion | undefined,
-  out: Quaternion,
+export function xrLocalToWorldPosition(
+  localPos: Vector3,
+  space?: TrackingSpaceTransform,
+  out: Vector3 = new Vector3(),
+): Vector3 {
+  out.copy(localPos)
+  if (!space?.position || !space?.rotation) return out
+  const scale = space.scale ?? 1
+  return out.multiplyScalar(scale).applyQuaternion(space.rotation).add(space.position)
+}
+
+/**
+ * トラッキング空間（XROrigin ローカル）の回転をワールド回転に変換する。
+ *
+ * @param localRot - トラッキング空間ローカルの正規化済み回転。
+ * @param space - トラッキング空間のワールド回転を含む変換。
+ * @param out - 結果を書き込む先。省略時は新規生成する。
+ * @returns ワールド空間での正規化済み回転。
+ */
+export function xrLocalToWorldRotation(
+  localRot: Quaternion,
+  space?: Pick<TrackingSpaceTransform, 'rotation'>,
+  out: Quaternion = new Quaternion(),
 ): Quaternion {
-  out.copy(transform.rotation)
-
-  // ハンドトラッキングの場合、wristジョイントの座標系オフセットを適用（左右で異なる）
-  if (transform.isHandTracking) {
-    out.multiply(isLeft ? HAND_TRACKING_ROTATION_OFFSET_LEFT : HAND_TRACKING_ROTATION_OFFSET_RIGHT)
-  }
-
-  // XROriginの回転を適用してワールド回転に変換
-  if (xrOriginWorldQuat) out.premultiply(xrOriginWorldQuat)
+  out.copy(localRot)
+  if (space?.rotation) out.premultiply(space.rotation)
   return out
 }
 
 /**
- * XROrigin のローカル座標（コントローラーや HMD の位置）をワールド座標にする
- * XROrigin の位置か回転が無ければ、そのまま写す
- * @param out 結果を書く先（省略すると新しく作る）
+ * 正規化済みトラッカー姿勢（`leftHand` / `rightHand`）を用いて VRM の腕 IK を適用する。
+ *
+ * @param vrm - 対象の VRM 1.0 モデル。
+ * @param trackers - 部位ごとの正規化済みトラッカー姿勢マップ。
+ * @param sceneWorldQuat - `vrm.scene` のワールド回転。
+ * @param space - トラッキング空間のワールド変換。
+ * @remarks
+ * 手の位置が `null`（回転のみの 3DoF 等）や未検出の場合は、その側の腕 IK をスキップする。
  */
-export function xrLocalToWorldPosition(
-  localPos: Vector3,
-  {
-    xrOriginWorldPos,
-    xrOriginWorldQuat,
-    xrOriginScale = 1,
-  }: Pick<ArmIKOptions, 'xrOriginWorldPos' | 'xrOriginWorldQuat' | 'xrOriginScale'> = {},
-  out: Vector3 = new Vector3(),
-): Vector3 {
-  out.copy(localPos)
-  if (!xrOriginWorldPos || !xrOriginWorldQuat) return out
-  // ローカル座標にスケールを適用後、XROriginの回転で回転させ、位置を加算
-  return out.multiplyScalar(xrOriginScale).applyQuaternion(xrOriginWorldQuat).add(xrOriginWorldPos)
-}
-
-/**
- * 腕IKを適用する（ControllerTransformを使用）
- * useVRControllerPositionsの結果を直接使用する
- */
-export function applyArmIKFromTransform(
+export function applyArmIK(
   vrm: VRM,
-  leftTransform: ControllerTransform | null,
-  rightTransform: ControllerTransform | null,
+  trackers: Partial<Record<TrackerRole, TrackerPose>>,
   sceneWorldQuat: Quaternion,
-  { xrOriginWorldPos, xrOriginWorldQuat, xrOriginScale = 1, fromGrip = false }: ArmIKOptions = {},
+  space?: TrackingSpaceTransform,
 ): void {
-  const toWorldPosition = (localPos: Vector3): Vector3 =>
-    xrLocalToWorldPosition(localPos, { xrOriginWorldPos, xrOriginWorldQuat, xrOriginScale })
-
-  const solveArm = (transform: ControllerTransform | null, isLeft: boolean): void => {
+  const solveArm = (pose: TrackerPose | undefined, isLeft: boolean): void => {
+    if (!pose?.position) return
     const humanoid = vrm.humanoid
     const upperArm = humanoid?.getNormalizedBoneNode(isLeft ? 'leftUpperArm' : 'rightUpperArm')
     const lowerArm = humanoid?.getNormalizedBoneNode(isLeft ? 'leftLowerArm' : 'rightLowerArm')
     const hand = humanoid?.getNormalizedBoneNode(isLeft ? 'leftHand' : 'rightHand')
-    if (!transform || !upperArm || !lowerArm || !hand) return
+    if (!upperArm || !lowerArm || !hand) return
 
-    const worldPos = toWorldPosition(transform.position)
-
-    if (fromGrip && !transform.isHandTracking) {
-      const middleProximal = humanoid?.getNormalizedBoneNode(
-        isLeft ? 'leftMiddleProximal' : 'rightMiddleProximal',
-      )
-      computeHandWorldRotation(transform, isLeft, xrOriginWorldQuat, _handWorldQuat).multiply(
-        getControllerRotationOffset(isLeft),
-      )
-      getGripLocalOffset(hand, middleProximal, _gripLocalOffset)
-      hand.getWorldScale(_worldScale)
-      gripToWristPosition(worldPos, _handWorldQuat, _gripLocalOffset, _worldScale.x, worldPos)
-    }
-
-    solveTwoBoneIK(upperArm, lowerArm, hand, worldPos, isLeft, sceneWorldQuat)
+    xrLocalToWorldPosition(pose.position, space, _worldPos)
+    solveTwoBoneIK(upperArm, lowerArm, hand, _worldPos, isLeft, sceneWorldQuat)
   }
 
-  solveArm(leftTransform, true)
-  solveArm(rightTransform, false)
+  solveArm(trackers.leftHand, true)
+  solveArm(trackers.rightHand, false)
 }
 
 /**
- * 手の回転を適用する（ControllerTransformを使用）
- * useVRControllerPositionsの結果を直接使用する
- * @param xrOriginWorldQuat XROriginのワールド回転（ローカル→ワールド変換用）
+ * 正規化済みトラッカー姿勢（`leftHand` / `rightHand`）を用いて VRM の手首回転を適用する。
+ *
+ * @param vrm - 対象の VRM 1.0 モデル。
+ * @param trackers - 部位ごとの正規化済みトラッカー姿勢マップ。
+ * @param xrOriginWorldQuat - トラッキング空間のワールド回転。省略時はローカル回転のまま適用する。
+ * @remarks
+ * 手の回転が `null`（位置のみの 3DoF 等）や未検出の場合は、その側の手首回転をスキップする。
  */
-export function applyHandRotationFromTransform(
+export function applyHandRotation(
   vrm: VRM,
-  leftTransform: ControllerTransform | null,
-  rightTransform: ControllerTransform | null,
+  trackers: Partial<Record<TrackerRole, TrackerPose>>,
   xrOriginWorldQuat?: Quaternion,
 ): void {
-  const leftHand = vrm.humanoid?.getNormalizedBoneNode('leftHand')
-  const rightHand = vrm.humanoid?.getNormalizedBoneNode('rightHand')
+  const applySide = (pose: TrackerPose | undefined, boneName: 'leftHand' | 'rightHand'): void => {
+    if (!pose?.rotation) return
+    const hand = vrm.humanoid?.getNormalizedBoneNode(boneName)
+    if (!hand) return
 
-  if (leftTransform && leftHand) {
-    computeHandWorldRotation(leftTransform, true, xrOriginWorldQuat, _handWorldQuat)
-    applyGripRotationToBone(leftHand, _handWorldQuat, getControllerRotationOffset(true))
-    leftHand.updateMatrixWorld(true)
+    _handWorldQuat.copy(pose.rotation)
+    if (xrOriginWorldQuat) _handWorldQuat.premultiply(xrOriginWorldQuat)
+    _handWorldQuat.multiply(VRM_FACING_OFFSET)
+    applyWorldRotationToBone(hand, _handWorldQuat)
+    hand.updateMatrixWorld(true)
   }
 
-  if (rightTransform && rightHand) {
-    computeHandWorldRotation(rightTransform, false, xrOriginWorldQuat, _handWorldQuat)
-    applyGripRotationToBone(rightHand, _handWorldQuat, getControllerRotationOffset(false))
-    rightHand.updateMatrixWorld(true)
-  }
+  applySide(trackers.leftHand, 'leftHand')
+  applySide(trackers.rightHand, 'rightHand')
 }

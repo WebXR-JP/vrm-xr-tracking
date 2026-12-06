@@ -1,6 +1,6 @@
 import { Quaternion, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import type { XRManagerLike } from '../../core/vrTransforms.js'
+import type { XRManagerLike } from '../../core/webxrSource.js'
 import { resolveXRManager } from '../r3fAdapter.js'
 
 function createMockXR(): XRManagerLike {

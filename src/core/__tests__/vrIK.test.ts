@@ -3,23 +3,14 @@ import { Euler, Object3D, Quaternion, Vector3 } from 'three'
 import {
   applyKneeBend,
   applyUpperBodyRotation,
-  CONTROLLER_ROTATION_OFFSET_LEFT,
-  CONTROLLER_ROTATION_OFFSET_RIGHT,
+  applyWorldRotationToBone,
   computeGravityBasedPoleVector,
   DEFAULT_LEG_LENGTH,
-  DEFAULT_PALM_LENGTH,
-  GRIP_PALM_RATIO,
-  getControllerRotationOffset,
-  getGripLocalOffset,
-  gripToWristPosition,
-  HAND_TRACKING_ROTATION_OFFSET_LEFT,
-  HAND_TRACKING_ROTATION_OFFSET_RIGHT,
   KNEE_BEND_DEADZONE,
   KNEE_BEND_SOFTNESS,
   LEG_BONE_PATTERNS,
   ROTATION_DISTRIBUTION,
-  TPOSE_WRIST_LEFT,
-  TPOSE_WRIST_RIGHT,
+  VRM_FACING_OFFSET,
 } from '../vrIK'
 
 describe('vrIK', () => {
@@ -229,117 +220,26 @@ describe('vrIK', () => {
     })
   })
 
-  describe('getGripLocalOffset', () => {
-    it('中指の付け根があれば、その位置の GRIP_PALM_RATIO 倍', () => {
-      const hand = new Object3D()
-      hand.position.set(0.25, 0, 0)
-      const middleProximal = new Object3D()
-      middleProximal.position.set(0.1, -0.01, 0.02)
-      const result = getGripLocalOffset(hand, middleProximal, new Vector3())
-      expect(result.x).toBeCloseTo(0.1 * GRIP_PALM_RATIO)
-      expect(result.y).toBeCloseTo(-0.01 * GRIP_PALM_RATIO)
-      expect(result.z).toBeCloseTo(0.02 * GRIP_PALM_RATIO)
+  describe('VRM_FACING_OFFSET と applyWorldRotationToBone', () => {
+    it('VRM_FACING_OFFSET は Y 軸回りに 180° 回転する単位クォータニオン', () => {
+      expect(VRM_FACING_OFFSET.length()).toBeCloseTo(1)
+      const forward = new Vector3(0, 0, 1).applyQuaternion(VRM_FACING_OFFSET)
+      expect(forward.z).toBeCloseTo(-1)
     })
 
-    it('中指の付け根が無ければ、手の伸びる向きに既定の長さ', () => {
-      const hand = new Object3D()
-      hand.position.set(-0.25, 0, 0)
-      const result = getGripLocalOffset(hand, null, new Vector3())
-      expect(result.x).toBeCloseTo(-DEFAULT_PALM_LENGTH * GRIP_PALM_RATIO)
-      expect(result.y).toBeCloseTo(0)
-      expect(result.z).toBeCloseTo(0)
-    })
-  })
+    it('親ボーンの回転を打ち消して目的のワールド回転を適用する', () => {
+      const parent = new Object3D()
+      parent.quaternion.setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 3)
+      const child = new Object3D()
+      parent.add(child)
+      parent.updateMatrixWorld(true)
 
-  describe('gripToWristPosition', () => {
-    it('回転なしなら、握りの中心からオフセットぶん戻る', () => {
-      const result = gripToWristPosition(
-        new Vector3(1, 1, 1),
-        new Quaternion(),
-        new Vector3(0.06, 0, 0),
-        1,
-        new Vector3(),
-      )
-      expect(result.x).toBeCloseTo(0.94)
-      expect(result.y).toBeCloseTo(1)
-      expect(result.z).toBeCloseTo(1)
-    })
+      const targetWorld = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI / 4)
+      applyWorldRotationToBone(child, targetWorld)
+      child.updateMatrixWorld(true)
 
-    it('手の回転とスケールに沿って戻る', () => {
-      // ローカル +X（手先）を -Z（前）へ向ける回転
-      const quat = new Quaternion().setFromEuler(new Euler(0, Math.PI / 2, 0))
-      const result = gripToWristPosition(
-        new Vector3(0, 1, -0.5),
-        quat,
-        new Vector3(0.06, 0, 0),
-        2,
-        new Vector3(),
-      )
-      // 手先が前なので、手首は握りの中心より 0.12 後ろ（+Z）
-      expect(result.x).toBeCloseTo(0)
-      expect(result.y).toBeCloseTo(1)
-      expect(result.z).toBeCloseTo(-0.38)
-    })
-
-    it('out に握りの中心と同じ Vector3 を渡しても正しく求まる', () => {
-      const grip = new Vector3(0, 0, 0)
-      gripToWristPosition(grip, new Quaternion(), new Vector3(0, 0.05, 0), 1, grip)
-      expect(grip.y).toBeCloseTo(-0.05)
-    })
-  })
-
-  describe('getControllerRotationOffset', () => {
-    it('左右のオフセットを返す', () => {
-      expect(getControllerRotationOffset(true)).toBe(CONTROLLER_ROTATION_OFFSET_LEFT)
-      expect(getControllerRotationOffset(false)).toBe(CONTROLLER_ROTATION_OFFSET_RIGHT)
-    })
-
-    describe('オフセット値の妥当性', () => {
-      it('コントローラー用オフセットは正規化されたクォータニオン', () => {
-        expect(CONTROLLER_ROTATION_OFFSET_LEFT.length()).toBeCloseTo(1.0)
-        expect(CONTROLLER_ROTATION_OFFSET_RIGHT.length()).toBeCloseTo(1.0)
-      })
-
-      it('ハンドトラッキング用オフセットは正規化されたクォータニオン', () => {
-        expect(HAND_TRACKING_ROTATION_OFFSET_LEFT.length()).toBeCloseTo(1.0)
-        expect(HAND_TRACKING_ROTATION_OFFSET_RIGHT.length()).toBeCloseTo(1.0)
-      })
-
-      it('ハンドトラッキング用オフセットは左右で鏡像関係（Z軸回転が逆）', () => {
-        // 左右のオフセットが異なることを確認
-        const distance = HAND_TRACKING_ROTATION_OFFSET_LEFT.angleTo(
-          HAND_TRACKING_ROTATION_OFFSET_RIGHT,
-        )
-        expect(distance).toBeGreaterThan(0.1)
-      })
-
-      // T ポーズ（腕を真横・手のひらを下）で、wrist · オフセット · コントローラーのオフセット の
-      // 手のボーンが、指先を腕の向きに・手のひらを下に向ける（VRM 1.0 の手は右が -X、左が +X に伸びる）
-      it.each([
-        [
-          '右手',
-          TPOSE_WRIST_RIGHT,
-          HAND_TRACKING_ROTATION_OFFSET_RIGHT,
-          CONTROLLER_ROTATION_OFFSET_RIGHT,
-          -1,
-          1,
-        ],
-        [
-          '左手',
-          TPOSE_WRIST_LEFT,
-          HAND_TRACKING_ROTATION_OFFSET_LEFT,
-          CONTROLLER_ROTATION_OFFSET_LEFT,
-          1,
-          -1,
-        ],
-      ])('%s: T ポーズで指先が腕の向き・手のひらが下になる（前に曲がらない）', (_name, wrist, offset, controller, localFinger, worldArm) => {
-        const hand = wrist.clone().multiply(offset).multiply(controller)
-        const fingers = new Vector3(localFinger, 0, 0).applyQuaternion(hand)
-        expect(fingers.x).toBeCloseTo(worldArm)
-        expect(fingers.z).toBeCloseTo(0)
-        const palm = new Vector3(0, -1, 0).applyQuaternion(hand)
-        expect(palm.y).toBeCloseTo(-1)
-      })
+      const actualWorld = child.getWorldQuaternion(new Quaternion())
+      expect(actualWorld.angleTo(targetWorld)).toBeCloseTo(0)
     })
   })
 

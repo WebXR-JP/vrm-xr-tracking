@@ -1,2 +1,6 @@
 export { useFingerCurl } from './useFingerCurl.js'
-export { useVRControllerPositions } from './useVRControllerPositions.js'
+export {
+  type UseWebXRTrackingSourceOptions,
+  useTrackingInput,
+  useWebXRTrackingSource,
+} from './useTrackingInput.js'

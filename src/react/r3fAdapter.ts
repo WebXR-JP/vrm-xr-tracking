@@ -2,7 +2,7 @@
 // v10 の state.renderer の差異・フレーム実行順指定）はこのアダプタ 1 ファイルに隔離する。
 // ライブラリ利用側の JSX 型汚染と WebGPU/Legacy エントリー依存を避けるため /extension を参照する。
 import { useFrame } from '@react-three/fiber/extension'
-import type { CameraPoseLike, XRManagerLike } from '../core/vrTransforms.js'
+import type { CameraPoseLike, XRManagerLike } from '../core/webxrSource.js'
 
 /** R3F v9（`gl`）と v10（`renderer`）のフレーム状態に共通する最小構造 */
 export interface R3FFrameStateLike {

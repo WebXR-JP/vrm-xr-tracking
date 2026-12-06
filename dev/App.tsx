@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { DEFAULT_GRIP_TO_WRIST_OFFSET } from '../src'
 import type { BodyMetrics } from './bodyMetrics'
 import { CameraFocus, type CameraFocusTarget, type EyeView } from './CameraFocus'
 import { EyeMarker } from './EyeMarker'
@@ -111,15 +112,22 @@ export function App() {
 
   const preset = POSE_PRESETS.find((p) => p.id === presetId) ?? POSE_PRESETS[0]
   const hasRecordedPose = !!replay && SIDES.some((side) => replay.hands[side].pose)
+  const gripToWristOffset = fromGrip ? DEFAULT_GRIP_TO_WRIST_OFFSET : 0
   const simFrame = useMemo(
     () =>
       mode === 'pose'
-        ? buildSimFrame(preset, replay, useRecordedPose, {
-            pitch: (headPitchDegrees * Math.PI) / 180,
-            pivotOnNeck,
-          })
+        ? buildSimFrame(
+            preset,
+            replay,
+            useRecordedPose,
+            {
+              pitch: (headPitchDegrees * Math.PI) / 180,
+              pivotOnNeck,
+            },
+            gripToWristOffset,
+          )
         : null,
-    [mode, preset, replay, useRecordedPose, headPitchDegrees, pivotOnNeck],
+    [mode, preset, replay, useRecordedPose, headPitchDegrees, pivotOnNeck, gripToWristOffset],
   )
   const eyePosition = useMemo(() => (simFrame ? eyePositionOf(simFrame) : null), [simFrame])
   const isEyeView = focus === 'eye' && !!simFrame
@@ -269,7 +277,7 @@ export function App() {
           <div style={sectionStyle}>
             <label>
               <input type="checkbox" checked={fromGrip} onChange={handleFromGrip} />{' '}
-              握りの中心から手首へ戻す（fromGrip）
+              握りの中心から手首へ戻す（gripToWristOffset）
             </label>
             <button type="button" onClick={handleEnterVR} disabled={!vrm}>
               VR に入る
@@ -393,7 +401,7 @@ export function App() {
           {vrm && (
             <TrackedAvatar
               vrm={vrm}
-              fromGrip={fromGrip}
+              gripToWristOffset={gripToWristOffset}
               simRef={simRef}
               firstPerson={isEyeView}
               torsoBend={torsoBend}
@@ -402,7 +410,14 @@ export function App() {
           )}
           {/* 自分の目の前に出て邪魔なので、一人称のときは出さない */}
           {eyePosition && !isEyeView && <EyeMarker position={eyePosition} />}
-          {vrm && <HandGizmos vrm={vrm} simRef={simRef} onMetrics={setMetrics} />}
+          {vrm && (
+            <HandGizmos
+              vrm={vrm}
+              gripToWristOffset={gripToWristOffset}
+              simRef={simRef}
+              onMetrics={setMetrics}
+            />
+          )}
           <OrbitControls makeDefault target={[0, 1.2, 0]} />
           <CameraFocus vrm={vrm} focus={focus} version={focusVersion} eyeView={eyeView} />
         </XR>
