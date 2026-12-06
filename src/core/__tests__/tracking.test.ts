@@ -3,6 +3,7 @@ import { Object3D, Quaternion, Vector3 } from 'three'
 import {
   clampHipsDropY,
   computeHeadOffsetFromRestPose,
+  getAvatarRestBonePosition,
   getAvatarRestEyePosition,
   getAvatarRestHipsPosition,
   HEAD_CHANGE_THRESHOLD,
@@ -415,6 +416,49 @@ describe('tracking', () => {
 
       const emptyVrm = createMockVRM({ bones: {} })
       expect(computeHeadOffsetFromRestPose(emptyVrm, cameraWorld)).toBeNull()
+    })
+  })
+
+  describe('getAvatarRestBonePosition', () => {
+    it('基本姿勢での指定ボーン位置を返し、ボーン回転・しゃがみ・scene 変換に影響されない', () => {
+      const { vrm, scene, hips, spine, head } = createHierarchicalVRM({
+        withEyes: false,
+        hipsY: 0.9,
+      })
+      const leftFoot = new Object3D()
+      leftFoot.position.set(0.1, -0.85, 0)
+      hips.add(leftFoot)
+      // createHierarchicalVRM の getNormalizedBoneNode から leftFoot を返せるようテスト対象用モックを構築
+      const origGetBone = vrm.humanoid.getNormalizedBoneNode.bind(vrm.humanoid)
+      vrm.humanoid.getNormalizedBoneNode = (name) =>
+        name === 'leftFoot' ? leftFoot : origGetBone(name)
+
+      // しゃがみ・回転・scene 変換を加えた状態にする
+      hips.position.set(0.25, 0.55, -0.15)
+      hips.rotation.y = 0.6
+      spine.rotation.x = 0.4
+      head.rotation.z = 0.3
+      scene.position.set(2, 0, -3)
+      scene.rotation.y = Math.PI
+      scene.scale.setScalar(1.5)
+      scene.updateMatrixWorld(true)
+
+      const headPos = getAvatarRestBonePosition(vrm, 'head')
+      expect(headPos).not.toBeNull()
+      expect(headPos!.x).toBeCloseTo(0)
+      expect(headPos!.y).toBeCloseTo(0.9 + 0.25 + 0.3)
+      expect(headPos!.z).toBeCloseTo(0)
+
+      const footPos = getAvatarRestBonePosition(vrm, 'leftFoot')
+      expect(footPos).not.toBeNull()
+      expect(footPos!.x).toBeCloseTo(0.1)
+      expect(footPos!.y).toBeCloseTo(0.05)
+      expect(footPos!.z).toBeCloseTo(0)
+    })
+
+    it('対象ボーンが存在しない場合は null を返す', () => {
+      const { vrm } = createHierarchicalVRM({ withEyes: false })
+      expect(getAvatarRestBonePosition(vrm, 'chest')).toBeNull()
     })
   })
 })

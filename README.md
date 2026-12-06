@@ -7,6 +7,7 @@ WebXR の HMD とコントローラー（またはハンドトラッキング）
 ## できること
 
 - **トラッカー抽象化と合成**: `TrackingInputSource`（WebXR 入力、外部 FBT トラッカー向け `createTrackerSource`、優先度順合成 `createCompositeTrackingSource`）で 6DoF / 3DoF 姿勢を正規化し、部位ロールごとの `TrackingFrame` へ揃えて扱う
+- **6 点以上 FBT トラッカーキャリブレーション**: 6 点以上のトラッキング（6 / 8 / 11 点 FBT）時に直立 T ポーズから身体トラッカー（`hips` / `chest` / `leftElbow` / `rightElbow` / `leftKnee` / `rightKnee` / `leftFoot` / `rightFoot`）の装着位置・回転オフセットを算出（`calibrateTrackers` / `createTrackerCalibrationStore` / `useTrackerCalibration`）し、`createCalibratedTrackingSource`（`useCalibratedTrackingSource`）で毎フレーム自動補正する。3 点トラッキングではキャリブレーション不要のまま動作する
 - **腕の IK**: 手の姿勢へ肩・肘・手首を合わせる（Two-Bone IK、肘は重力方向へ逃がす）
 - **手の向き**: 正規化済みの手首姿勢を VRM 1.0 手首ボーンへ当てる（`applyHandRotation`）
 - **握りの中心 → 手首**: `gripSpace` の原点（握りこぶしの中心）に手首を合わせると手が前に出るので、入力層（`createWebXRTrackingSource` の `gripToWristOffset`）で手首位置へ正規化する
@@ -81,6 +82,40 @@ function TrackedAvatar({ vrm }: { vrm: VRM }) {
 ```
 
 `dev/TrackedAvatar.tsx`（および `dev/App.tsx`）に、WebXR 参照空間のフロア位置をそのまま使い、`XROrigin` に空間スケールを適用する例があります。
+
+### 6 点以上トラッキング時のトラッカーキャリブレーション
+
+6 点以上のトラッカー（腰・両足などの身体トラッカーを含む FBT 構成）を使う場合は、`useCalibratedTrackingSource`（core では `createCalibratedTrackingSource`）で入力ソースをラップし、ユーザーが直立 T ポーズを取ったタイミングで `calibrate()` を呼び出します。再キャリブレーション時は二重補正を防ぐため `calibratedSource.getRawFrame()?.trackers` を渡してください。
+
+```tsx
+import { createCompositeTrackingSource, createTrackerSource } from '@webxr-jp/vrm-xr-tracking'
+import {
+  useCalibratedTrackingSource,
+  useSpatialScale,
+  useTrackerCalibration,
+  useTrackingInput,
+  useWebXRTrackingSource,
+} from '@webxr-jp/vrm-xr-tracking/react'
+
+function FbtAvatar({ vrm, fbtSource }: { vrm: VRM; fbtSource: ReturnType<typeof createTrackerSource> }) {
+  const { scale: spatialScale } = useSpatialScale(vrm)
+  const webxr = useWebXRTrackingSource()
+  const [composite] = useState(() => createCompositeTrackingSource([webxr, fbtSource]))
+  const calibratedSource = useCalibratedTrackingSource(composite)
+  const frameRef = useTrackingInput([calibratedSource])
+  const { isCalibrated, canCalibrate, calibrate, clear } = useTrackerCalibration(vrm, {
+    spatialScale,
+  })
+
+  const handleCalibrate = () => {
+    const rawTrackers = calibratedSource.getRawFrame()?.trackers
+    if (rawTrackers && canCalibrate(rawTrackers)) {
+      calibrate(rawTrackers)
+    }
+  }
+  // ...
+}
+```
 
 ### 座標の前提
 

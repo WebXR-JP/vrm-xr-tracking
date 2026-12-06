@@ -7,6 +7,12 @@ export {
   useUserHeight,
 } from './useSpatialScale.js'
 export {
+  type TrackerCalibrationState,
+  type UseTrackerCalibrationOptions,
+  useCalibratedTrackingSource,
+  useTrackerCalibration,
+} from './useTrackerCalibration.js'
+export {
   type UseWebXRTrackingSourceOptions,
   useTrackingInput,
   useWebXRTrackingSource,

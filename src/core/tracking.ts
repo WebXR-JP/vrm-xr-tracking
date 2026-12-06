@@ -1,4 +1,4 @@
-import type { VRM } from '@pixiv/three-vrm'
+import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm'
 import { type Object3D, Quaternion, Vector3 } from 'three'
 import {
   applyKneeBend,
@@ -90,8 +90,22 @@ const _eyeRest = new Vector3()
 const _restHipsPos = new Vector3()
 const _restEyeOffset = new Vector3()
 const _restEyeRightOffset = new Vector3()
+const _restBoneOffset = new Vector3()
 const _ancestorOffset = new Vector3()
 const _restEyePos = new Vector3()
+
+function addHipsAncestorOffset(hips: Object3D, scene: Object3D, out: Vector3): void {
+  let ancestor = hips.parent
+  _ancestorOffset.set(0, 0, 0)
+  while (ancestor) {
+    if (ancestor === scene) {
+      out.add(_ancestorOffset)
+      return
+    }
+    _ancestorOffset.add(ancestor.position)
+    ancestor = ancestor.parent
+  }
+}
 
 /**
  * アバターの基本姿勢（直立）における `hips` ボーンの基準位置を取得する。
@@ -144,18 +158,7 @@ export function getAvatarRestEyePosition(vrm: VRM, out: Vector3 = new Vector3())
       const restHips = getAvatarRestHipsPosition(vrm, _restHipsPos)
       if (restHips) {
         out.copy(restHips).add(_restEyeOffset)
-        let ancestor = hips.parent
-        _ancestorOffset.set(0, 0, 0)
-        let reachedScene = false
-        while (ancestor) {
-          if (ancestor === vrm.scene) {
-            reachedScene = true
-            break
-          }
-          _ancestorOffset.add(ancestor.position)
-          ancestor = ancestor.parent
-        }
-        if (reachedScene) out.add(_ancestorOffset)
+        addHipsAncestorOffset(hips, vrm.scene, out)
         return out
       }
     }
@@ -182,6 +185,40 @@ export function getAvatarRestEyePosition(vrm: VRM, out: Vector3 = new Vector3())
   }
 
   return null
+}
+
+/**
+ * アバターの基本姿勢（直立・足元 `y = 0`）における指定ボーンの位置を `vrm.scene` ローカル座標（m）で返す。
+ * 現在のボーン回転・しゃがみ変位・`vrm.scene` のワールド変換には依存しない。
+ *
+ * @param vrm - 対象の VRM モデル。
+ * @param boneName - 計測する正規化ボーン名。
+ * @param out - 結果を書き込む先。省略時は新規生成する。
+ * @returns `vrm.scene` ローカルのボーン位置（m）。対象ボーンが存在しない場合は `null`。
+ */
+export function getAvatarRestBonePosition(
+  vrm: VRM,
+  boneName: VRMHumanBoneName,
+  out: Vector3 = new Vector3(),
+): Vector3 | null {
+  const bone = vrm.humanoid?.getNormalizedBoneNode(boneName)
+  if (!bone) return null
+
+  const hips = vrm.humanoid?.getNormalizedBoneNode('hips')
+  if (hips && computeRestOffsetFromHips(bone, ZERO, hips, _restBoneOffset)) {
+    const restHips = getAvatarRestHipsPosition(vrm, _restHipsPos)
+    if (restHips) {
+      out.copy(restHips).add(_restBoneOffset)
+      addHipsAncestorOffset(hips, vrm.scene, out)
+      return out
+    }
+  }
+
+  // フォールバック: hips 不在または対象ボーンが hips 配下にない簡易モック等
+  vrm.scene.updateWorldMatrix(true, false)
+  bone.updateWorldMatrix(true, false)
+  bone.getWorldPosition(out)
+  return vrm.scene.worldToLocal(out)
 }
 
 /**
