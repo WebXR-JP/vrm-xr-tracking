@@ -1,5 +1,5 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { Euler, type Object3D, Quaternion, Vector3 } from 'three'
+import { Euler, Quaternion, Vector3 } from 'three'
 import { getAvatarEyeWorldPosition } from '../src'
 
 /** 背骨と首の前後の傾き（rad、前が正）。骨が無いアバターでは null */
@@ -24,18 +24,8 @@ export interface BodyMetrics {
   eyeBack: number
 }
 
-const _groupQuat = new Quaternion()
 const _leftEye = new Vector3()
 const _rightEye = new Vector3()
-
-/**
- * ワールドの差分ベクトルを、group の下の vrm.scene のローカルへ直す
- * （vrm.scene は group に回転・縮尺なしで置いているので、group の回転と縮尺の逆を掛ければよい）
- */
-export function worldDeltaToSceneLocal(delta: Vector3, group: Object3D, out: Vector3): Vector3 {
-  _groupQuat.copy(group.quaternion).invert()
-  return out.copy(delta).applyQuaternion(_groupQuat).divide(group.scale)
-}
 
 /** アバターの目のワールド位置。両目があればその中点（腰の位置合わせと同じ基準） */
 function avatarEyeWorldPosition(vrm: VRM, out: Vector3): Vector3 {

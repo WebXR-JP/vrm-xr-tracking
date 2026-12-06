@@ -110,7 +110,7 @@ const _leftLocal = new Vector3()
 const _rightLocal = new Vector3()
 const _yAxis = new Vector3(0, 1, 0)
 
-/** updateBodyYaw が覚えている腰の yaw を消す。次に呼んだとき、頭の向きから始め直す（キャリブレーションのやり直しなど） */
+/** updateBodyYaw が覚えている腰の yaw を消す。次に呼んだとき、頭の向きから始め直す（アバター切り替えやセッション再入場時など） */
 export function resetBodyYaw(vrm: VRM): void {
   _bodyYawByVrm.delete(vrm)
   vrm.humanoid?.getNormalizedBoneNode('hips')?.quaternion.identity()

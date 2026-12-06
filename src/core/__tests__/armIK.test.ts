@@ -1,7 +1,7 @@
 import type { VRM, VRMHumanoid } from '@pixiv/three-vrm'
 import { Object3D, Quaternion, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { applyArmIK, applyHandRotation } from '../armIK.js'
+import { applyArmIK, applyHandRotation, xrLocalToWorldPosition } from '../armIK.js'
 import type { TrackerPose, TrackerRole } from '../types.js'
 
 /**
@@ -80,6 +80,25 @@ describe('applyArmIK と applyHandRotation', () => {
     const handWorldQuat = hand.getWorldQuaternion(new Quaternion())
     const fingerWorld = new Vector3(1, 0, 0).applyQuaternion(handWorldQuat)
     expect(fingerWorld.z).toBeCloseTo(1)
+  })
+
+  it('TrackingSpaceTransform に scale のみを渡した場合も position/rotation 省略でスケールが適用される', () => {
+    const scaled = xrLocalToWorldPosition(new Vector3(0.225, 0.6, 0.125), { scale: 2 })
+    expect(scaled.x).toBeCloseTo(0.45)
+    expect(scaled.y).toBeCloseTo(1.2)
+    expect(scaled.z).toBeCloseTo(0.25)
+
+    const { vrm, hand } = createLeftArmVRM()
+    const trackers: Partial<Record<TrackerRole, TrackerPose>> = {
+      leftHand: {
+        position: new Vector3(0.225, 0.6, 0.125),
+        rotation: new Quaternion(),
+      },
+    }
+    applyArmIK(vrm, trackers, new Quaternion(), { scale: 2 })
+
+    const wrist = hand.getWorldPosition(new Vector3())
+    expect(wrist.distanceTo(new Vector3(0.45, 1.2, 0.25))).toBeLessThan(0.001)
   })
 
   it('回転のみ 3DoF は腕 IK をスキップして手回転のみ適用し、位置のみ 3DoF は腕 IK のみ適用する', () => {

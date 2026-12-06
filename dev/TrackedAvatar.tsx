@@ -1,29 +1,28 @@
 import type { VRM } from '@pixiv/three-vrm'
 import { type RefObject, useRef, useState } from 'react'
-import { Euler, type Group, Quaternion, Vector3 } from 'three'
+import { Object3D, Quaternion, Vector3 } from 'three'
 import {
   applyArmIK,
   applyHandRotation,
   applyUpperBodyRotation,
+  computeHeadOffsetFromRestPose,
   createTrackerSource,
-  extractCameraWorldYaw,
   extractHeadRotationFromCamera,
-  getAvatarEyeWorldPosition,
+  getAvatarRestHipsPosition,
   measureLegLength,
+  resetBodyYaw,
   type TorsoBendConfig,
   type TrackerPose,
   type TrackerRole,
+  updateBodyYaw,
   updateHipsFromHeadTracking,
+  wrapAngle,
+  xrLocalToWorldPosition,
 } from '../src'
 import { useFingerCurl, useTrackingInput, useWebXRTrackingSource } from '../src/react'
-import {
-  type BodyMetrics,
-  bodyMetricsKey,
-  measureBodyMetrics,
-  worldDeltaToSceneLocal,
-} from './bodyMetrics'
+import { type BodyMetrics, bodyMetricsKey, measureBodyMetrics } from './bodyMetrics'
 import { getXRManager, useFrame } from './r3f'
-import { eyePositionOf, type SimFrame, syncSimFrameToTrackerSource } from './simulation'
+import { type SimFrame, syncSimFrameToTrackerSource } from './simulation'
 
 type Props = {
   vrm: VRM
@@ -35,6 +34,8 @@ type Props = {
   firstPerson: boolean
   /** 下を向いたときに背中を曲げる量（確認ページのスライダーの値。見本のポーズでも XR の入力でも使う） */
   torsoBend: TorsoBendConfig
+  /** ユーザー身長とアバター身長から自動決定された空間スケール */
+  spatialScale: number
   /** 見本のポーズのときの腰の動き。値が変わったときだけ呼ぶ（XR の入力のときは null） */
   onBodyMetrics: (metrics: BodyMetrics | null) => void
 }
@@ -43,34 +44,24 @@ type Props = {
 interface RestPose {
   vrm: VRM
   initialHipsPos: Vector3
-  /** 縮尺を掛ける前の足の長さ */
   legLength: number
 }
 
 const METRICS_INTERVAL = 0.25
 
 const _sceneWorldQuat = new Quaternion()
-const _tempEuler = new Euler()
+const _bodyWorldQuat = new Quaternion()
+const _cameraWorldPos = new Vector3()
+const _cameraWorldQuat = new Quaternion()
+const _leftHandWorld = new Vector3()
+const _rightHandWorld = new Vector3()
+const _scaledEyeWorldPos = new Vector3()
 const _relativeHeadChange = new Vector3()
 const EMPTY_TRACKERS: Partial<Record<TrackerRole, TrackerPose>> = {}
 
-const LEG_BONES = ['leftUpperLeg', 'leftLowerLeg', 'rightUpperLeg', 'rightLowerLeg'] as const
-
 /**
- * 腰を基本姿勢の位置へ、脚をまっすぐに戻す。
- * XR の入力では updateHipsFromHeadTracking を呼ばないので、見本のポーズで書いた腰のずれと膝の曲げが残らないように毎フレーム書く
- */
-function resetHipsAndLegs(vrm: VRM, initialHipsPos: Vector3): void {
-  vrm.humanoid.getNormalizedBoneNode('hips')?.position.copy(initialHipsPos)
-  for (const name of LEG_BONES) {
-    const bone = vrm.humanoid.getNormalizedBoneNode(name)
-    if (bone) bone.rotation.x = 0
-  }
-}
-
-/**
- * HMD とコントローラー（またはシミュレーション）でアバターを動かす（XROrigin は原点に置いたまま）。
- * 体は頭の真下に置いて頭の向きへ回し、目の高さが HMD に合うよう縮尺を合わせる
+ * HMD とコントローラー（またはシミュレーション）でアバターを動かす（WebXR 参照空間のフロア基準・等倍アバター）。
+ * 空間スケールは XROrigin 側のトラッキング空間へ適用し、アバター自体はキャリブレーションなしでフロアに立てる
  */
 export function TrackedAvatar({
   vrm,
@@ -78,10 +69,9 @@ export function TrackedAvatar({
   simRef,
   firstPerson,
   torsoBend,
+  spatialScale,
   onBodyMetrics,
 }: Props) {
-  const groupRef = useRef<Group>(null)
-  const eyeHeightRef = useRef<number | null>(null)
   const restPoseRef = useRef<RestPose | null>(null)
   const metricsElapsedRef = useRef(0)
   const lastMetricsRef = useRef('')
@@ -102,24 +92,15 @@ export function TrackedAvatar({
   const { updateFingerCurl } = useFingerCurl({ vrm })
 
   useFrame((state, delta) => {
-    const group = groupRef.current
-    if (!group) return
     const xr = getXRManager(state)
     const isPresenting = Boolean(xr?.isPresenting)
-    const camera = isPresenting && xr ? xr.getCamera() : state.camera
 
-    if (eyeHeightRef.current === null) {
-      vrm.scene.updateMatrixWorld(true)
-      eyeHeightRef.current = getAvatarEyeWorldPosition(vrm).y / group.scale.y
-    }
-    // 腰を動かす前（基本姿勢）の hips の位置と足の長さを控える。足の長さはワールドで測るので縮尺で割って戻す
     if (restPoseRef.current?.vrm !== vrm) {
-      const hips = vrm.humanoid.getNormalizedBoneNode('hips')
       vrm.scene.updateMatrixWorld(true)
       restPoseRef.current = {
         vrm,
-        initialHipsPos: hips ? hips.position.clone() : new Vector3(),
-        legLength: measureLegLength(vrm) / group.scale.y,
+        initialHipsPos: getAvatarRestHipsPosition(vrm) ?? new Vector3(),
+        legLength: measureLegLength(vrm),
       }
     }
     const restPose = restPoseRef.current
@@ -128,44 +109,68 @@ export function TrackedAvatar({
     vrm.humanoid.getRawBoneNode('head')?.scale.setScalar(isPresenting || firstPerson ? 0 : 1)
 
     const sim = isPresenting ? null : simRef.current
+    const frame = frameRef.current
+    const trackers = frame?.trackers ?? EMPTY_TRACKERS
+    const trackingSpace = { scale: spatialScale }
+
     if (sim) {
-      // ユーザーは -Z を向いて立っている。体を頭の真下に置き、目の高さを頭に合わせる
-      group.scale.setScalar(sim.headPosition.y / eyeHeightRef.current)
-      group.position.set(sim.headPosition.x, 0, sim.headPosition.z)
-      group.rotation.set(0, Math.PI, 0)
-      group.updateMatrixWorld(true)
-      // XRift 本体と同じ順: 上半身 → 腰 → 腕。腰は背中と頭の回転を読むので上半身の後に置く
+      // シミュレーション時は腰 yaw の記憶を消して -Z 正面を向かせる
+      resetBodyYaw(vrm)
+      vrm.scene.updateMatrixWorld(true)
+
       applyUpperBodyRotation(vrm, 0, sim.headPitch, 0, torsoBend)
-      worldDeltaToSceneLocal(sim.headChange, group, _relativeHeadChange)
+      _scaledEyeWorldPos.copy(sim.headPosition).add(sim.headChange).multiplyScalar(spatialScale)
+      const headOffset = computeHeadOffsetFromRestPose(vrm, _scaledEyeWorldPos, _relativeHeadChange)
       updateHipsFromHeadTracking(
         vrm,
-        _relativeHeadChange,
+        headOffset,
         restPose.initialHipsPos,
         false,
         restPose.legLength,
-        // group の縮尺で割らず、scene ローカルの m としてそのまま渡す（パッケージ本体と同じ意味にするため）
         torsoBend,
       )
-    } else if (isPresenting) {
-      // 目の高さを HMD に合わせ、体を頭の真下で頭の向きへ回す（VRM 1.0 は +Z 向きなので π 足す）
-      group.scale.setScalar(camera.position.y / eyeHeightRef.current)
-      group.position.set(camera.position.x, 0, camera.position.z)
-      const cameraYaw = extractCameraWorldYaw(camera.quaternion, _tempEuler)
-      group.rotation.set(0, cameraYaw + Math.PI, 0)
-      group.updateMatrixWorld(true)
-      resetHipsAndLegs(vrm, restPose.initialHipsPos)
 
-      const head = extractHeadRotationFromCamera(vrm, camera.quaternion)
-      applyUpperBodyRotation(vrm, head.yaw, head.pitch, head.roll, torsoBend)
-    }
-
-    // 腕 IK・手回転・指の曲がりは入力ソースを抽象化した共通の TrackingFrame から適用する
-    if (sim || isPresenting) {
-      const frame = frameRef.current
-      const trackers = frame?.trackers ?? EMPTY_TRACKERS
       vrm.scene.updateWorldMatrix(true, true)
       vrm.scene.getWorldQuaternion(_sceneWorldQuat)
-      applyArmIK(vrm, trackers, _sceneWorldQuat)
+      applyArmIK(vrm, trackers, _sceneWorldQuat, trackingSpace)
+      applyHandRotation(vrm, trackers)
+      updateFingerCurl(frame?.fingers, delta)
+    } else if (isPresenting && xr) {
+      const xrCamera = xr.getCamera()
+      if (xrCamera instanceof Object3D) {
+        xrCamera.getWorldPosition(_cameraWorldPos)
+        xrCamera.getWorldQuaternion(_cameraWorldQuat)
+      } else {
+        xrLocalToWorldPosition(xrCamera.position, trackingSpace, _cameraWorldPos)
+        _cameraWorldQuat.copy(xrCamera.quaternion)
+      }
+
+      vrm.scene.updateMatrixWorld(true)
+      const head = extractHeadRotationFromCamera(vrm, _cameraWorldQuat)
+      const leftHandWorld = trackers.leftHand?.position
+        ? xrLocalToWorldPosition(trackers.leftHand.position, trackingSpace, _leftHandWorld)
+        : null
+      const rightHandWorld = trackers.rightHand?.position
+        ? xrLocalToWorldPosition(trackers.rightHand.position, trackingSpace, _rightHandWorld)
+        : null
+      const bodyYaw = updateBodyYaw(vrm, head.yaw, leftHandWorld, rightHandWorld, delta)
+      applyUpperBodyRotation(vrm, wrapAngle(head.yaw - bodyYaw), head.pitch, head.roll, torsoBend)
+
+      const headOffset = computeHeadOffsetFromRestPose(vrm, _cameraWorldPos, _relativeHeadChange)
+      updateHipsFromHeadTracking(
+        vrm,
+        headOffset,
+        restPose.initialHipsPos,
+        false,
+        restPose.legLength,
+        torsoBend,
+      )
+
+      vrm.scene.updateWorldMatrix(true, true)
+      const hips = vrm.humanoid.getNormalizedBoneNode('hips')
+      if (hips) hips.getWorldQuaternion(_bodyWorldQuat)
+      else vrm.scene.getWorldQuaternion(_bodyWorldQuat)
+      applyArmIK(vrm, trackers, _bodyWorldQuat, trackingSpace)
       applyHandRotation(vrm, trackers)
       updateFingerCurl(frame?.fingers, delta)
     }
@@ -177,7 +182,7 @@ export function TrackedAvatar({
     if (metricsElapsedRef.current < METRICS_INTERVAL) return
     metricsElapsedRef.current = 0
     const metrics = sim
-      ? measureBodyMetrics(vrm, restPose.initialHipsPos, group.scale.z, eyePositionOf(sim))
+      ? measureBodyMetrics(vrm, restPose.initialHipsPos, 1, _scaledEyeWorldPos)
       : null
     const key = bodyMetricsKey(metrics)
     if (key === lastMetricsRef.current) return
@@ -185,9 +190,5 @@ export function TrackedAvatar({
     onBodyMetrics(metrics)
   })
 
-  return (
-    <group ref={groupRef} rotation={[0, Math.PI, 0]}>
-      <primitive object={vrm.scene} />
-    </group>
-  )
+  return <primitive object={vrm.scene} rotation={[0, Math.PI, 0]} />
 }

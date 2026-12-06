@@ -11,7 +11,7 @@ WebXR の HMD とコントローラー（またはハンドトラッキング）
 - **手の向き**: 正規化済みの手首姿勢を VRM 1.0 手首ボーンへ当てる（`applyHandRotation`）
 - **握りの中心 → 手首**: `gripSpace` の原点（握りこぶしの中心）に手首を合わせると手が前に出るので、入力層（`createWebXRTrackingSource` の `gripToWristOffset`）で手首位置へ正規化する
 - **上半身と腰**: 頭の向きを背骨・胸・頭に分けて回し、下を向くと背中を spine・chest・upperChest の 3 か所でなめらかな弧に曲げ（upperChest が無いアバターでは chest に足す）、残りの傾きの一部を首（neck）に持たせる（曲げる量は `applyUpperBodyRotation` の 5 つ目の引数 `TorsoBendConfig` で差し替えられる。既定は `DEFAULT_TORSO_BEND`。`upperChest`・`neck` も毎フレーム書く）。腰はアバターの目がカメラの位置に来るところへ置く（下を向くと腰が後ろへ逃げて足元が見える）。胸を視界の外へ出すため、下を向いたときは体を最大 12cm 後ろへ引き（`TorsoBendConfig.pullBack`）、腰を最大 6cm 落として屈伸する（`TorsoBendConfig.kneeDrop`）。その分アバターの目はカメラより後ろ・下へずれる（`pullBack: 0`・`kneeDrop: 0` で目がカメラに一致する）。`updateHipsFromHeadTracking` の 6 つ目の引数に `applyUpperBodyRotation` と同じ config を渡す。しゃがみ・屈伸では、足が床に残る角度で膝を曲げる（`computeKneeBendAngles`。腰の落ちた量から遊び `KNEE_BEND_DEADZONE` を引き、曲げ始めは `KNEE_BEND_SOFTNESS` でなめらかに立ち上げる。遊び以下に戻ると脚をまっすぐに戻す。`updateHipsFromHeadTracking` は `applyUpperBodyRotation` の後に呼ぶ）
-- **キャリブレーション**: アバターの目の位置へ XROrigin を合わせる。床の原点が遅れて確定するランタイム（Pico など）向けに、姿勢が落ち着くまで待つ判定も含む
+- **身長ベースの空間スケールとフロア基準トラッキング**: ユーザー身長データ（`defaultUserHeightStore` / `createUserHeightStore` / `useUserHeight`）とアバター身長計測（`measureAvatarHeight` / `useSpatialScale`）から WebXR トラッキング空間のスケール倍率を自動決定する。キャリブレーションは行わず、WebXR 参照空間（`local-floor` 等）のフロア位置をそのまま採用し、`computeHeadOffsetFromRestPose` で基本姿勢からの頭移動量を求める
 - **指の曲げ**: 指ごとの 0〜1 の値（`FingerCurlData.fingers`）で指を握る（アニメーションと重ねても曲がりが溜まらない）。ハンドトラッキングでは関節から指ごとの曲がり・開きを求め、コントローラー入力ではトリガー・グリップ・親指ボタンから指の形を合成する
 
 VRM 0.x には対応していません。0.x のモデルは読み込む前に 1.0 へ変換してください。
@@ -32,16 +32,22 @@ import {
   applyArmIK,
   applyHandRotation,
   applyUpperBodyRotation,
-  createTrackerSource,
+  computeHeadOffsetFromRestPose,
   extractHeadRotationFromCamera,
+  getAvatarRestHipsPosition,
+  measureLegLength,
+  updateHipsFromHeadTracking,
 } from '@webxr-jp/vrm-xr-tracking'
 import {
   useFingerCurl,
+  useSpatialScale,
   useTrackingInput,
   useWebXRTrackingSource,
 } from '@webxr-jp/vrm-xr-tracking/react'
 
 function TrackedAvatar({ vrm }: { vrm: VRM }) {
+  // ユーザー身長とアバター身長から空間スケールを自動決定（XROrigin の scale に渡す）
+  const { scale: spatialScale } = useSpatialScale(vrm)
   // WebXR 入力ソース（HMD・コントローラー／ハンドトラッキング）
   const webxr = useWebXRTrackingSource()
   // 外部トラッカーを合成したい場合は createTrackerSource() 等を並べる
@@ -53,15 +59,18 @@ function TrackedAvatar({ vrm }: { vrm: VRM }) {
     const head = extractHeadRotationFromCamera(vrm, camera.quaternion)
     applyUpperBodyRotation(vrm, head.yaw, head.pitch, head.roll)
 
+    // キャリブレーションなしで、参照空間のフロア基準（XROrigin のスケールのみ適用）で腰を追従させる
+    const initialHipsPos = getAvatarRestHipsPosition(vrm)
+    const headOffset = computeHeadOffsetFromRestPose(vrm, camera.position)
+    updateHipsFromHeadTracking(vrm, headOffset, initialHipsPos, false, measureLegLength(vrm))
+
     const frame = frameRef.current
     if (frame) {
       vrm.scene.updateWorldMatrix(true, true)
       const sceneWorldQuat = vrm.scene.getWorldQuaternion(new Quaternion())
-      applyArmIK(vrm, frame.trackers, sceneWorldQuat, {
-        position: xrOriginWorldPos, // XROrigin のワールド位置
-        rotation: xrOriginWorldQuat, // XROrigin のワールド回転
-      })
-      applyHandRotation(vrm, frame.trackers, xrOriginWorldQuat)
+      const space = { scale: spatialScale }
+      applyArmIK(vrm, frame.trackers, sceneWorldQuat, space)
+      applyHandRotation(vrm, frame.trackers)
       updateFingerCurl(frame.fingers, delta)
     }
     vrm.update(delta)
@@ -71,7 +80,7 @@ function TrackedAvatar({ vrm }: { vrm: VRM }) {
 }
 ```
 
-`dev/TrackedAvatar.tsx` に、XROrigin を原点に置いたままの最小の例があります。
+`dev/TrackedAvatar.tsx`（および `dev/App.tsx`）に、WebXR 参照空間のフロア位置をそのまま使い、`XROrigin` に空間スケールを適用する例があります。
 
 ### 座標の前提
 

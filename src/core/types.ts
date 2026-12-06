@@ -73,7 +73,7 @@ export interface TrackingSpaceTransform {
   readonly position?: Vector3
   readonly rotation?: Quaternion
   /**
-   * トラッキング空間のスケール倍率（身長比率等）。
+   * トラッキング空間のスケール倍率（ユーザー身長とアバター身長から算出する空間スケール等）。
    *
    * @defaultValue `1`
    */

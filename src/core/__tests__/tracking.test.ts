@@ -1,16 +1,17 @@
-import type { VRM, VRMHumanoid } from '@pixiv/three-vrm'
+import type { VRM, VRMHumanoid, VRMPose } from '@pixiv/three-vrm'
 import { Object3D, Quaternion, Vector3 } from 'three'
 import {
   clampHipsDropY,
+  computeHeadOffsetFromRestPose,
+  getAvatarRestEyePosition,
+  getAvatarRestHipsPosition,
   HEAD_CHANGE_THRESHOLD,
   isRapidPositionChange,
   measureLegLength,
-  POSE_PLAUSIBILITY_TIMEOUT_MS,
-  POSE_STABLE_FRAMES_REQUIRED,
   updateHipsFromHeadTracking,
-  updatePoseStabilityCount,
 } from '../tracking'
 import { DEFAULT_LEG_LENGTH } from '../vrIK'
+import { HEAD_TO_EYE_OFFSET } from '../xrOrigin'
 
 function createMockBoneNode(position: Vector3 = new Vector3()): Object3D {
   const bone = new Object3D()
@@ -21,8 +22,10 @@ function createMockBoneNode(position: Vector3 = new Vector3()): Object3D {
   return bone
 }
 
-function createMockVRM(options: { bones?: Record<string, Object3D | null> } = {}): VRM {
-  const { bones = {} } = options
+function createMockVRM(
+  options: { bones?: Record<string, Object3D | null>; normalizedRestPose?: VRMPose } = {},
+): VRM {
+  const { bones = {}, normalizedRestPose } = options
 
   const scene = new Object3D()
   scene.getWorldQuaternion = vi.fn((target: Quaternion) => target.identity())
@@ -31,6 +34,7 @@ function createMockVRM(options: { bones?: Record<string, Object3D | null> } = {}
   const humanoid = {
     getNormalizedBoneNode: vi.fn((name: string) => bones[name] ?? null),
     resetNormalizedPose: vi.fn(),
+    normalizedRestPose,
   } as unknown as VRMHumanoid
 
   return {
@@ -38,6 +42,47 @@ function createMockVRM(options: { bones?: Record<string, Object3D | null> } = {}
     humanoid,
     update: vi.fn(),
   } as unknown as VRM
+}
+
+/** 実際の親子階層（scene -> hips -> spine -> head -> leftEye/rightEye）を持つテスト用 VRM を構築する */
+function createHierarchicalVRM(options?: { withEyes?: boolean; hipsY?: number }) {
+  const withEyes = options?.withEyes ?? true
+  const hipsY = options?.hipsY ?? 0.9
+  const scene = new Object3D()
+  const hips = new Object3D()
+  hips.position.set(0, hipsY, 0)
+  const spine = new Object3D()
+  spine.position.set(0, 0.25, 0)
+  const head = new Object3D()
+  head.position.set(0, 0.3, 0)
+
+  scene.add(hips)
+  hips.add(spine)
+  spine.add(head)
+
+  const bones: Record<string, Object3D> = { hips, spine, head }
+  if (withEyes) {
+    const leftEye = new Object3D()
+    leftEye.position.set(0.03, 0.08, 0.08)
+    const rightEye = new Object3D()
+    rightEye.position.set(-0.03, 0.08, 0.08)
+    head.add(leftEye)
+    head.add(rightEye)
+    bones.leftEye = leftEye
+    bones.rightEye = rightEye
+  }
+
+  scene.updateMatrixWorld(true)
+
+  // ADR: テスト対象のボーン階層のみを差し替えるため、必要なフィールドを持つ最小限のモックから VRMHumanoid/VRM へ型変換する
+  const humanoid = {
+    getNormalizedBoneNode: (name: string) => bones[name] ?? null,
+    normalizedRestPose: {
+      hips: { position: [0, hipsY, 0] },
+    } satisfies VRMPose,
+  } as unknown as VRMHumanoid
+  const vrm = { scene, humanoid } as unknown as VRM
+  return { vrm, scene, hips, spine, head, bones }
 }
 
 describe('tracking', () => {
@@ -293,55 +338,83 @@ describe('tracking', () => {
     })
   })
 
-  describe('updatePoseStabilityCount', () => {
-    it('前フレームのYがnullの場合は0を返す（安定判定できない）', () => {
-      const result = updatePoseStabilityCount(1.6, null, 0, 5)
+  describe('getAvatarRestHipsPosition / getAvatarRestEyePosition / computeHeadOffsetFromRestPose', () => {
+    it('normalizedRestPose がある場合はしゃがみで hips.position が動いた後も基本姿勢の hips 位置を返す', () => {
+      const { vrm, hips } = createHierarchicalVRM({ hipsY: 0.92 })
+      hips.position.set(0.1, 0.55, -0.2)
 
-      expect(result).toBe(0)
+      const restHips = getAvatarRestHipsPosition(vrm)
+
+      expect(restHips).not.toBeNull()
+      expect(restHips!.x).toBeCloseTo(0)
+      expect(restHips!.y).toBeCloseTo(0.92)
+      expect(restHips!.z).toBeCloseTo(0)
     })
 
-    it('妥当な高さで安定していればカウントを加算する', () => {
-      const result = updatePoseStabilityCount(1.6, 1.61, 100, 3)
+    it('normalizedRestPose が無い場合は現在の hips.position にフォールバックし、hips 不在で null を返す', () => {
+      const vrmWithHips = createMockVRM({
+        bones: { hips: createMockBoneNode(new Vector3(0.05, 0.88, -0.02)) },
+      })
+      const restHips = getAvatarRestHipsPosition(vrmWithHips)
+      expect(restHips?.x).toBeCloseTo(0.05)
+      expect(restHips?.y).toBeCloseTo(0.88)
+      expect(restHips?.z).toBeCloseTo(-0.02)
 
-      expect(result).toBe(4)
+      const vrmWithoutHips = createMockVRM({ bones: {} })
+      expect(getAvatarRestHipsPosition(vrmWithoutHips)).toBeNull()
     })
 
-    it('フレーム間のY変化がしきい値以上なら0に戻す', () => {
-      // 床原点確定によるジャンプ（1.6m → 1.7m）
-      const result = updatePoseStabilityCount(1.7, 1.6, 100, 9)
+    it('leftEye と rightEye の中点から基本姿勢の目位置を算出し、ボーンの回転やしゃがみ・scene 変換に影響されない', () => {
+      const { vrm, scene, hips, spine, head } = createHierarchicalVRM({
+        withEyes: true,
+        hipsY: 0.9,
+      })
+      // しゃがみ・前傾・scene 回転と平行移動・スケールを加えた状態にする
+      hips.position.set(0.2, 0.6, -0.1)
+      spine.rotation.x = 0.5
+      head.rotation.y = 0.7
+      scene.position.set(3, 0, -2)
+      scene.rotation.y = Math.PI
+      scene.scale.setScalar(2)
+      scene.updateMatrixWorld(true)
 
-      expect(result).toBe(0)
+      const eye = getAvatarRestEyePosition(vrm)
+
+      expect(eye).not.toBeNull()
+      // 0.9 (hips) + 0.25 (spine) + 0.3 (head) + 0.08 (eye.y) = 1.53, z = 0.08, x = 0 (左右中点)
+      expect(eye!.x).toBeCloseTo(0)
+      expect(eye!.y).toBeCloseTo(1.53)
+      expect(eye!.z).toBeCloseTo(0.08)
     })
 
-    it('タイムアウト前は高さが低すぎるとカウントしない（未確定ポーズ）', () => {
-      // 床原点未確定でHMDがy≈0を報告しているケース
-      const result = updatePoseStabilityCount(0.01, 0.01, 500, 3)
+    it('目ボーンが無い場合は head + HEAD_TO_EYE_OFFSET で基本姿勢の目位置を算出し、目も頭も無い場合は null を返す', () => {
+      const { vrm } = createHierarchicalVRM({ withEyes: false, hipsY: 0.85 })
+      const eye = getAvatarRestEyePosition(vrm)
+      expect(eye?.y).toBeCloseTo(0.85 + 0.25 + 0.3 + HEAD_TO_EYE_OFFSET)
 
-      expect(result).toBe(0)
+      const emptyVrm = createMockVRM({ bones: {} })
+      expect(getAvatarRestEyePosition(emptyVrm)).toBeNull()
     })
 
-    it('タイムアウト後は高さチェックを免除して安定性のみで判定する', () => {
-      // 'local'等の目線原点ランタイム（Yが常に0付近）
-      const result = updatePoseStabilityCount(0.01, 0.01, POSE_PLAUSIBILITY_TIMEOUT_MS, 3)
+    it('computeHeadOffsetFromRestPose は vrm.scene が 180° 回転・平行移動している状態でも正しいローカル移動量を返す', () => {
+      const { vrm, scene } = createHierarchicalVRM({ withEyes: true, hipsY: 0.9 })
+      scene.position.set(1, 0, -2)
+      scene.rotation.y = Math.PI
+      scene.updateMatrixWorld(true)
 
-      expect(result).toBe(4)
-    })
+      // scene ローカルの基本目位置は (0, 1.53, 0.08)。180° 回転・平行移動 (1,0,-2) 後の直立目ワールド位置は (1, 1.53, -2.08)。
+      // そこからワールドで +X 0.05、下に 0.20、前方(-Z)に 0.10 動いたカメラ位置 (1.05, 1.33, -2.18) を渡す。
+      // scene ローカルでは +Z が前、+X が左なので Δx = -0.05, Δy = -0.20, Δz = +0.10 になる。
+      const cameraWorld = new Vector3(1.05, 1.33, -2.18)
+      const offset = computeHeadOffsetFromRestPose(vrm, cameraWorld)
 
-    it('妥当な高さでも不安定なら0に戻す', () => {
-      const result = updatePoseStabilityCount(1.6, 1.5, POSE_PLAUSIBILITY_TIMEOUT_MS + 100, 9)
+      expect(offset).not.toBeNull()
+      expect(offset!.x).toBeCloseTo(-0.05)
+      expect(offset!.y).toBeCloseTo(-0.2)
+      expect(offset!.z).toBeCloseTo(0.1)
 
-      expect(result).toBe(0)
-    })
-
-    it('必要フレーム数まで連続加算できる', () => {
-      let count = 0
-      // 1フレーム目はprev=nullで0のまま
-      count = updatePoseStabilityCount(1.6, null, 0, count)
-      for (let i = 0; i < POSE_STABLE_FRAMES_REQUIRED; i++) {
-        count = updatePoseStabilityCount(1.6, 1.6, 100 + i, count)
-      }
-
-      expect(count).toBe(POSE_STABLE_FRAMES_REQUIRED)
+      const emptyVrm = createMockVRM({ bones: {} })
+      expect(computeHeadOffsetFromRestPose(emptyVrm, cameraWorld)).toBeNull()
     })
   })
 })

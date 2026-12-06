@@ -9,7 +9,7 @@ export const ROTATION_DISTRIBUTION = {
   head: 0.6, // 60%
 } as const
 
-// デフォルトの足の長さ（キャリブレーション前のフォールバック）
+// デフォルトの足の長さ（脚ボーンが取得できない場合のフォールバック）
 export const DEFAULT_LEG_LENGTH = 0.8
 
 /**

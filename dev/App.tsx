@@ -1,5 +1,5 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { createXRStore, XR } from '@react-three/xr'
+import { createXRStore, XR, XROrigin } from '@react-three/xr'
 import {
   type ChangeEvent,
   type MouseEvent,
@@ -10,7 +10,8 @@ import {
   useRef,
   useState,
 } from 'react'
-import { DEFAULT_GRIP_TO_WRIST_OFFSET } from '../src'
+import { DEFAULT_GRIP_TO_WRIST_OFFSET, MAX_USER_HEIGHT, MIN_USER_HEIGHT } from '../src'
+import { useSpatialScale, useUserHeight } from '../src/react'
 import type { BodyMetrics } from './bodyMetrics'
 import { CameraFocus, type CameraFocusTarget, type EyeView } from './CameraFocus'
 import { EyeMarker } from './EyeMarker'
@@ -100,6 +101,8 @@ export function App() {
     DEFAULT_TORSO_BEND_DEGREES,
   )
   const torsoBend = useMemo(() => toTorsoBendConfig(torsoBendDegrees), [torsoBendDegrees])
+  const { userHeight, setUserHeight, resetUserHeight } = useUserHeight()
+  const { avatarHeight, scale: spatialScale } = useSpatialScale(vrm)
 
   // ?vrm=<URL> で最初から読む（dev/public に置いたファイルは /<名前> で読める）
   useEffect(() => {
@@ -129,7 +132,10 @@ export function App() {
         : null,
     [mode, preset, replay, useRecordedPose, headPitchDegrees, pivotOnNeck, gripToWristOffset],
   )
-  const eyePosition = useMemo(() => (simFrame ? eyePositionOf(simFrame) : null), [simFrame])
+  const eyePosition = useMemo(
+    () => (simFrame ? eyePositionOf(simFrame).multiplyScalar(spatialScale) : null),
+    [simFrame, spatialScale],
+  )
   const isEyeView = focus === 'eye' && !!simFrame
   // 「目から」以外では null のままにして、ポーズを変えてもカメラを動かさない
   const eyeView = useMemo<EyeView | null>(
@@ -213,6 +219,13 @@ export function App() {
     setTorsoBendDegrees(DEFAULT_TORSO_BEND_DEGREES)
   }, [])
 
+  const handleUserHeight = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => {
+      setUserHeight(Number(e.target.value) / 100)
+    },
+    [setUserHeight],
+  )
+
   const isUsingRecordedPose = mode === 'pose' && useRecordedPose && hasRecordedPose
 
   return (
@@ -222,6 +235,31 @@ export function App() {
           VRM 1.0 を選ぶ <input type="file" accept=".vrm" onChange={handleFile} />
         </label>
         {error && <div style={{ color: '#ff8a8a' }}>{error}</div>}
+
+        <div style={sectionStyle}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <strong>ユーザー身長</strong>
+            <button type="button" onClick={resetUserHeight}>
+              初期値に戻す
+            </button>
+          </div>
+          <label>
+            身長: {Math.round(userHeight * 100)} cm{' '}
+            <input
+              type="range"
+              min={Math.round(MIN_USER_HEIGHT * 100)}
+              max={Math.round(MAX_USER_HEIGHT * 100)}
+              step={1}
+              value={Math.round(userHeight * 100)}
+              onChange={handleUserHeight}
+              style={{ width: '100%' }}
+            />
+          </label>
+          <span style={mutedStyle}>
+            アバター身長: {avatarHeight !== null ? `${avatarHeight.toFixed(2)}m` : '—'} /
+            空間スケール: ×{spatialScale.toFixed(2)}
+          </span>
+        </div>
 
         <div style={sectionStyle}>
           <strong>動かし方</strong>
@@ -395,6 +433,7 @@ export function App() {
       </div>
       <Canvas background="#1e1f24" camera={{ position: [1.2, 1.6, -2.2] }}>
         <XR store={store}>
+          <XROrigin scale={spatialScale} />
           <ambientLight intensity={0.8} />
           <directionalLight position={[1, 3, 2]} intensity={1.5} />
           <gridHelper args={[10, 10]} />
@@ -405,6 +444,7 @@ export function App() {
               simRef={simRef}
               firstPerson={isEyeView}
               torsoBend={torsoBend}
+              spatialScale={spatialScale}
               onBodyMetrics={setBodyMetrics}
             />
           )}
@@ -415,6 +455,7 @@ export function App() {
               vrm={vrm}
               gripToWristOffset={gripToWristOffset}
               simRef={simRef}
+              spatialScale={spatialScale}
               onMetrics={setMetrics}
             />
           )}

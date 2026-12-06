@@ -1,12 +1,10 @@
 import type { VRM, VRMHumanoid } from '@pixiv/three-vrm'
 import { Euler, Object3D, Quaternion, Vector3 } from 'three'
 import {
-  calculateXROriginOffset,
   calculateXROriginWorld,
   extractCameraWorldYaw,
   extractHeadRotationFromCamera,
   getAvatarEyeWorldPosition,
-  worldToLocalOffset,
 } from '../xrOrigin'
 
 function createMockBoneNode(position: Vector3 = new Vector3()): Object3D {
@@ -70,48 +68,6 @@ describe('xrOriginUtils', () => {
     })
   })
 
-  describe('worldToLocalOffset', () => {
-    it('bodyYaw=0ではワールド座標がそのまま返る', () => {
-      const offset = { x: 1, y: 2, z: 3 }
-      const result = worldToLocalOffset(offset, 0)
-      expect(result.x).toBeCloseTo(1)
-      expect(result.y).toBeCloseTo(2)
-      expect(result.z).toBeCloseTo(3)
-    })
-
-    it('bodyYaw=π/2で90度回転変換される', () => {
-      const offset = { x: 1, y: 0, z: 0 }
-      const result = worldToLocalOffset(offset, Math.PI / 2)
-      expect(result.x).toBeCloseTo(0)
-      expect(result.y).toBeCloseTo(0)
-      expect(result.z).toBeCloseTo(-1)
-    })
-
-    it('bodyYaw=πで180度回転変換される', () => {
-      const offset = { x: 1, y: 0, z: 0 }
-      const result = worldToLocalOffset(offset, Math.PI)
-      expect(result.x).toBeCloseTo(-1)
-      expect(result.y).toBeCloseTo(0)
-      expect(result.z).toBeCloseTo(0)
-    })
-
-    it('Y成分はyaw回転の影響を受けない', () => {
-      const offset = { x: 0, y: 5, z: 0 }
-      const result = worldToLocalOffset(offset, 1.5)
-      expect(result.x).toBeCloseTo(0)
-      expect(result.y).toBeCloseTo(5)
-      expect(result.z).toBeCloseTo(0)
-    })
-
-    it('ゼロオフセットはゼロを返す', () => {
-      const offset = { x: 0, y: 0, z: 0 }
-      const result = worldToLocalOffset(offset, 1.0)
-      expect(result.x).toBeCloseTo(0)
-      expect(result.y).toBeCloseTo(0)
-      expect(result.z).toBeCloseTo(0)
-    })
-  })
-
   describe('getAvatarEyeWorldPosition', () => {
     it('leftEyeとrightEyeがある場合、左目の位置を返す', () => {
       const leftEyePos = new Vector3(0.03, 1.6, 0.1)
@@ -149,29 +105,6 @@ describe('xrOriginUtils', () => {
       const vrm = createMockVRM()
 
       const result = getAvatarEyeWorldPosition(vrm)
-
-      expect(result.x).toBe(0)
-      expect(result.y).toBe(0)
-      expect(result.z).toBe(0)
-    })
-  })
-
-  describe('calculateXROriginOffset', () => {
-    it('目の位置とカメラ位置の差を返す', () => {
-      const eyeWorldPos = new Vector3(1, 1.6, 0.5)
-      const cameraPosition = new Vector3(0.5, 1.5, 0.3)
-
-      const result = calculateXROriginOffset(eyeWorldPos, cameraPosition)
-
-      expect(result.x).toBeCloseTo(0.5)
-      expect(result.y).toBeCloseTo(0.1)
-      expect(result.z).toBeCloseTo(0.2)
-    })
-
-    it('同じ位置の場合はゼロを返す', () => {
-      const position = new Vector3(1, 1.6, 0.5)
-
-      const result = calculateXROriginOffset(position, position.clone())
 
       expect(result.x).toBe(0)
       expect(result.y).toBe(0)

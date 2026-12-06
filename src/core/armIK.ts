@@ -8,7 +8,7 @@ const _handWorldQuat = new Quaternion()
 
 /**
  * トラッキング空間（XROrigin ローカル）の位置をワールド座標に変換する。
- * `space.position` または `space.rotation` が省略されている場合は `localPos` をそのまま複製する。
+ * `space` に指定されている `scale`・`rotation`・`position` を順に適用する。
  *
  * @param localPos - トラッキング空間ローカルの位置（m）。
  * @param space - トラッキング空間のワールド変換。
@@ -21,9 +21,11 @@ export function xrLocalToWorldPosition(
   out: Vector3 = new Vector3(),
 ): Vector3 {
   out.copy(localPos)
-  if (!space?.position || !space?.rotation) return out
-  const scale = space.scale ?? 1
-  return out.multiplyScalar(scale).applyQuaternion(space.rotation).add(space.position)
+  if (!space) return out
+  if (space.scale !== undefined) out.multiplyScalar(space.scale)
+  if (space.rotation) out.applyQuaternion(space.rotation)
+  if (space.position) out.add(space.position)
+  return out
 }
 
 /**
