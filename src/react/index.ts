@@ -13,7 +13,9 @@ export {
   useTrackerCalibration,
 } from './useTrackerCalibration.js'
 export {
+  type UseWebXRBodyTrackingSourceOptions,
   type UseWebXRTrackingSourceOptions,
   useTrackingInput,
+  useWebXRBodyTrackingSource,
   useWebXRTrackingSource,
 } from './useTrackingInput.js'

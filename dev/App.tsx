@@ -32,7 +32,7 @@ import {
 } from './torsoBend'
 
 // 機材が無いときは main.tsx で IWER のエミュレーターを入れている（DevUI でコントローラーを動かせる）
-const store = createXRStore({ emulate: false })
+const store = createXRStore({ emulate: false, bodyTracking: true })
 
 /** 動かし方: XR の入力（エミュレーター・実機）か、見本のポーズか */
 type Mode = 'xr' | 'pose'

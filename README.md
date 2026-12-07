@@ -6,7 +6,7 @@ WebXR の HMD とコントローラー（またはハンドトラッキング）
 
 ## できること
 
-- **トラッカー抽象化と合成**: `TrackingInputSource`（WebXR 入力、外部 FBT トラッカー向け `createTrackerSource`、優先度順合成 `createCompositeTrackingSource`）で 6DoF / 3DoF 姿勢を正規化し、部位ロールごとの `TrackingFrame` へ揃えて扱う
+- **トラッカー抽象化と合成**: `TrackingInputSource`（WebXR 入力、WebXR Body Tracking 入力 `createWebXRBodyTrackingSource`、外部 FBT トラッカー向け `createTrackerSource`、優先度順合成 `createCompositeTrackingSource`）で 6DoF / 3DoF 姿勢を正規化し、部位ロールごとの `TrackingFrame` へ揃えて扱う
 - **6 点以上 FBT トラッカーキャリブレーション**: 6 点以上のトラッキング（6 / 8 / 11 点 FBT）時に直立 T ポーズから身体トラッカー（`hips` / `chest` / `leftElbow` / `rightElbow` / `leftKnee` / `rightKnee` / `leftFoot` / `rightFoot`）の装着位置・回転オフセットを算出（`calibrateTrackers` / `createTrackerCalibrationStore` / `useTrackerCalibration`）し、`createCalibratedTrackingSource`（`useCalibratedTrackingSource`）で毎フレーム自動補正する。3 点トラッキングではキャリブレーション不要のまま動作する
 - **腕の IK**: 手の姿勢へ肩・肘・手首を合わせる（Two-Bone IK、肘は重力方向へ逃がす）
 - **手の向き**: 正規化済みの手首姿勢を VRM 1.0 手首ボーンへ当てる（`applyHandRotation`）
@@ -82,6 +82,46 @@ function TrackedAvatar({ vrm }: { vrm: VRM }) {
 ```
 
 `dev/TrackedAvatar.tsx`（および `dev/App.tsx`）に、WebXR 参照空間のフロア位置をそのまま使い、`XROrigin` に空間スケールを適用する例があります。
+
+### WebXR Body Tracking（Quest Browser 等）での全身トラッキング
+
+WebXR セッションで `'body-tracking'`（`@react-three/xr` では `createXRStore({ bodyTracking: true })`）を有効にし、`useWebXRBodyTrackingSource()`（core では `createWebXRBodyTrackingSource`）を `useWebXRTrackingSource()` の後ろに並べて合成します。頭・手・指は高精度な HMD／コントローラー／ハンドトラッキングが優先され、腰・胸・肘・膝・足が `XRFrame.body` から供給されます。
+
+```tsx
+import { createXRStore } from '@react-three/xr'
+import { applyFullBodyTracking, hasFullBodyTrackers } from '@webxr-jp/vrm-xr-tracking'
+import {
+  useFingerCurl,
+  useSpatialScale,
+  useTrackingInput,
+  useWebXRBodyTrackingSource,
+  useWebXRTrackingSource,
+} from '@webxr-jp/vrm-xr-tracking/react'
+
+const store = createXRStore({ bodyTracking: true })
+
+function BodyTrackedAvatar({ vrm }: { vrm: VRM }) {
+  const { scale: spatialScale } = useSpatialScale(vrm)
+  const webxr = useWebXRTrackingSource()
+  const body = useWebXRBodyTrackingSource()
+  const frameRef = useTrackingInput([webxr, body])
+  const { updateFingerCurl } = useFingerCurl({ vrm })
+
+  useFrame((_state, delta) => {
+    const frame = frameRef.current
+    if (frame && hasFullBodyTrackers(frame.trackers)) {
+      applyFullBodyTracking(vrm, frame.trackers, {
+        space: { scale: spatialScale },
+        delta,
+      })
+      updateFingerCurl(frame.fingers, delta)
+    }
+    vrm.update(delta)
+  })
+
+  return <primitive object={vrm.scene} />
+}
+```
 
 ### 6 点以上トラッキング時のトラッカーキャリブレーション
 

@@ -5,6 +5,12 @@ import {
 } from '../core/compositeSource.js'
 import type { TrackingFrame, TrackingInputSource } from '../core/types.js'
 import {
+  createWebXRBodyTrackingSource,
+  DEFAULT_BODY_TRACKING_ROLES,
+  type WebXRBodyTrackerRole,
+  type WebXRBodyTrackingSourceOptions,
+} from '../core/webxrBodySource.js'
+import {
   createWebXRTrackingSource,
   DEFAULT_GRIP_TO_WRIST_OFFSET,
   type WebXRTrackingSourceOptions,
@@ -17,9 +23,26 @@ export type UseWebXRTrackingSourceOptions = Omit<
   'getXR' | 'getFallbackCamera'
 >
 
+/** {@link useWebXRBodyTrackingSource} の設定 */
+export type UseWebXRBodyTrackingSourceOptions = Omit<WebXRBodyTrackingSourceOptions, 'getXR'>
+
 function resolveGripOffset(option: number | (() => number) | undefined): number {
   if (typeof option === 'function') return option()
   return option ?? DEFAULT_GRIP_TO_WRIST_OFFSET
+}
+
+function resolveBodyRoles(
+  option: UseWebXRBodyTrackingSourceOptions['roles'],
+): readonly WebXRBodyTrackerRole[] {
+  if (typeof option === 'function') return option()
+  return option ?? DEFAULT_BODY_TRACKING_ROLES
+}
+
+function resolveFootPitchOffset(
+  option: UseWebXRBodyTrackingSourceOptions['footPitchOffset'],
+): number {
+  if (typeof option === 'function') return option()
+  return option ?? 0
 }
 
 /**
@@ -50,6 +73,39 @@ export function useWebXRTrackingSource(
       gripToWristOffset: () => resolveGripOffset(optionsRef.current?.gripToWristOffset),
       readHandFingers: options?.readHandFingers,
       controllerFingers: options?.controllerFingers,
+    }),
+  )
+
+  return source
+}
+
+/**
+ * R3F のフレーム状態（`renderer.xr` / `gl.xr`）を接続した WebXR Body Tracking ソースを返すフック。
+ *
+ * @param options - 対象部位ロール、足ピッチ補正、ステールタイムアウト等の設定。`roles` と `footPitchOffset` は再レンダーごとに動的に反映される。
+ * @returns WebXR Body Tracking 入力を正規化して返す {@link TrackingInputSource}。
+ * @remarks
+ * 同一コンポーネント内で {@link useTrackingInput} に渡す場合は、同フレーム内で最新状態を参照できるよう
+ * 本フックを {@link useTrackingInput} より前に呼び出すこと。
+ */
+export function useWebXRBodyTrackingSource(
+  options?: UseWebXRBodyTrackingSourceOptions,
+): TrackingInputSource {
+  const frameStateRef = useRef<R3FFrameStateLike | null>(null)
+  const optionsRef = useRef(options)
+  optionsRef.current = options
+
+  useInputFrame((state) => {
+    frameStateRef.current = state
+  })
+
+  const [source] = useState(() =>
+    createWebXRBodyTrackingSource({
+      id: options?.id,
+      getXR: () => (frameStateRef.current ? resolveXRManager(frameStateRef.current) : undefined),
+      roles: () => resolveBodyRoles(optionsRef.current?.roles),
+      footPitchOffset: () => resolveFootPitchOffset(optionsRef.current?.footPitchOffset),
+      staleTimeoutSeconds: options?.staleTimeoutSeconds,
     }),
   )
 

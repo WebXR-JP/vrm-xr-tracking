@@ -7,6 +7,12 @@ import { Quaternion, Vector3 } from 'three'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTrackerSource } from '../../core/trackerSource.js'
 import type { TrackingFrame } from '../../core/types.js'
+import type {
+  WebXRBodyJoint,
+  WebXRBodyTrackerRole,
+  XRBodyLike,
+  XRBodySpaceLike,
+} from '../../core/webxrBodySource.js'
 import { TPOSE_WRIST_LEFT } from '../../core/webxrSource.js'
 
 interface RegisteredFrame {
@@ -22,7 +28,11 @@ vi.mock('@react-three/fiber/extension', () => ({
   },
 }))
 
-import { useTrackingInput, useWebXRTrackingSource } from '../useTrackingInput.js'
+import {
+  useTrackingInput,
+  useWebXRBodyTrackingSource,
+  useWebXRTrackingSource,
+} from '../useTrackingInput.js'
 
 interface MockXRManager {
   isPresenting: boolean
@@ -268,5 +278,241 @@ describe('useWebXRTrackingSource と useTrackingInput', () => {
     const first = mountHook()
     const second = mountHook()
     expect(first.ref).not.toBe(second.ref)
+  })
+})
+
+interface BodyHarnessProps {
+  roles?: readonly WebXRBodyTrackerRole[]
+  footPitchOffset?: number
+  onMount: (ref: RefObject<TrackingFrame | null>) => void
+}
+
+function BodyHarness({ roles, footPitchOffset, onMount }: BodyHarnessProps) {
+  const webxr = useWebXRTrackingSource({ gripToWristOffset: 0 })
+  const body = useWebXRBodyTrackingSource({ roles, footPitchOffset })
+  const ref = useTrackingInput([webxr, body])
+  onMount(ref)
+  return null
+}
+
+function createBodyJointMap(
+  alpha = 0,
+): Record<WebXRBodyJoint, { x: number; y: number; z: number }> {
+  return {
+    hips: { x: 0, y: 0.9, z: 0 },
+    'spine-middle': { x: 0, y: 1.05, z: 0 },
+    'spine-upper': { x: 0, y: 1.2, z: 0 },
+    chest: { x: 0, y: 1.3, z: 0 },
+    neck: { x: 0, y: 1.45, z: 0 },
+    'left-shoulder': { x: -0.08, y: 1.38, z: 0 },
+    'left-scapula': { x: -0.12, y: 1.35, z: 0 },
+    'left-arm-upper': { x: -0.18, y: 1.38, z: 0 },
+    'left-arm-lower': { x: -0.44, y: 1.38, z: 0 },
+    'right-shoulder': { x: 0.08, y: 1.38, z: 0 },
+    'right-scapula': { x: 0.12, y: 1.35, z: 0 },
+    'right-arm-upper': { x: 0.18, y: 1.38, z: 0 },
+    'right-arm-lower': { x: 0.44, y: 1.38, z: 0 },
+    'left-upper-leg': { x: -0.1, y: 0.85, z: 0 },
+    'left-lower-leg': { x: -0.1, y: 0.45, z: 0 },
+    'left-foot-ankle': { x: -0.1, y: 0.08, z: 0 },
+    'left-foot-ball': {
+      x: -0.1,
+      y: 0.08 - 0.15 * Math.sin(alpha),
+      z: -0.15 * Math.cos(alpha),
+    },
+    'right-upper-leg': { x: 0.1, y: 0.85, z: 0 },
+    'right-lower-leg': { x: 0.1, y: 0.45, z: 0 },
+    'right-foot-ankle': { x: 0.1, y: 0.05, z: 0 },
+    'right-foot-ball': { x: 0.1, y: 0.05, z: -0.15 },
+  }
+}
+
+describe('useWebXRBodyTrackingSource', () => {
+  const mountedRoots: Root[] = []
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    registeredFrames.length = 0
+  })
+
+  afterEach(() => {
+    for (const root of mountedRoots) {
+      act(() => {
+        root.unmount()
+      })
+    }
+    mountedRoots.length = 0
+    document.body.innerHTML = ''
+  })
+
+  function mountBodyHook(props: Omit<BodyHarnessProps, 'onMount'> = {}) {
+    let captured: RefObject<TrackingFrame | null> | null = null
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    mountedRoots.push(root)
+
+    const startIndex = registeredFrames.length
+    const renderWith = (nextProps: Omit<BodyHarnessProps, 'onMount'>) => {
+      act(() => {
+        root.render(
+          createElement(BodyHarness, {
+            ...nextProps,
+            onMount: (ref) => {
+              captured = ref
+            },
+          }),
+        )
+      })
+    }
+
+    renderWith(props)
+    if (!captured) throw new Error('useTrackingInput の ref が取得できませんでした')
+    const frames = registeredFrames.slice(startIndex)
+    return {
+      ref: captured as RefObject<TrackingFrame | null>,
+      frames,
+      rerender: renderWith,
+    }
+  }
+
+  it('input フェーズで登録され、R3F v10 WebGPU 状態で useWebXRTrackingSource と 11 点合成される', () => {
+    const { ref, frames } = mountBodyHook()
+    expect(frames).toHaveLength(3)
+    expect(frames[0].options).toEqual({ phase: 'input' })
+    expect(frames[1].options).toEqual({ phase: 'input' })
+    expect(frames[2].options).toEqual({ phase: 'input' })
+
+    const leftSpace = {} as XRSpace
+    const rightSpace = {} as XRSpace
+    const inputSources = [
+      createControllerInputSource('left', leftSpace),
+      createControllerInputSource('right', rightSpace),
+    ]
+    const jointMap = createBodyJointMap()
+    const spaceToJoint = new Map<XRBodySpaceLike, WebXRBodyJoint>()
+    const jointToSpace = new Map<WebXRBodyJoint, XRBodySpaceLike>()
+    const body: XRBodyLike = {
+      size: 83,
+      get: (joint) => {
+        let s = jointToSpace.get(joint)
+        if (!s) {
+          s = { jointName: joint } as XRBodySpaceLike
+          jointToSpace.set(joint, s)
+          spaceToJoint.set(s, joint)
+        }
+        return s
+      },
+    }
+
+    let bodyEnabled = true
+    const xrFrame = {
+      get body() {
+        return bodyEnabled ? body : null
+      },
+      getPose: (space: XRSpace) => {
+        if (space === leftSpace) {
+          return createPose({ x: -0.68, y: 1.38, z: 0 }, { x: 0, y: 0, z: 0, w: 1 })
+        }
+        if (space === rightSpace) {
+          return createPose({ x: 0.68, y: 1.38, z: 0 }, { x: 0, y: 0, z: 0, w: 1 })
+        }
+        const joint = spaceToJoint.get(space as XRBodySpaceLike)
+        const p = joint ? jointMap[joint] : undefined
+        return p ? createPose(p, { x: 0, y: 0, z: 0, w: 1 }) : undefined
+      },
+    } as unknown as XRFrame
+
+    const state: MockFrameState = {
+      gl: null,
+      renderer: {
+        xr: {
+          isPresenting: true,
+          getSession: () => ({ inputSources }) as unknown as XRSession,
+          getReferenceSpace: () => ({}) as XRReferenceSpace,
+          getFrame: () => xrFrame,
+          getCamera: () => ({ position: new Vector3(0, 1.6, 0), quaternion: new Quaternion() }),
+        },
+      },
+      camera: { position: new Vector3(), quaternion: new Quaternion() },
+    }
+
+    invokeRegisteredFrames(frames, state)
+    expect(ref.current?.trackers.head).toBeDefined()
+    expect(ref.current?.trackers.leftHand).toBeDefined()
+    expect(ref.current?.trackers.rightHand).toBeDefined()
+    expect(ref.current?.trackers.hips).toBeDefined()
+    expect(ref.current?.trackers.chest).toBeDefined()
+    expect(ref.current?.trackers.leftElbow).toBeDefined()
+    expect(ref.current?.trackers.rightElbow).toBeDefined()
+    expect(ref.current?.trackers.leftKnee).toBeDefined()
+    expect(ref.current?.trackers.rightKnee).toBeDefined()
+    expect(ref.current?.trackers.leftFoot).toBeDefined()
+    expect(ref.current?.trackers.rightFoot).toBeDefined()
+
+    // frame.body 消失時は身体部位が消え 3 点のみ残る
+    bodyEnabled = false
+    invokeRegisteredFrames(frames, state)
+    expect(ref.current?.trackers.head).toBeDefined()
+    expect(ref.current?.trackers.leftHand).toBeDefined()
+    expect(ref.current?.trackers.hips).toBeUndefined()
+    expect(ref.current?.trackers.leftFoot).toBeUndefined()
+  })
+
+  it('再レンダーで roles と footPitchOffset を切り替えると即座に反映される', () => {
+    const alpha = 0.35
+    const jointMap = createBodyJointMap(alpha)
+    const spaceToJoint = new Map<XRBodySpaceLike, WebXRBodyJoint>()
+    const jointToSpace = new Map<WebXRBodyJoint, XRBodySpaceLike>()
+    const body: XRBodyLike = {
+      size: 83,
+      get: (joint) => {
+        let s = jointToSpace.get(joint)
+        if (!s) {
+          s = { jointName: joint } as XRBodySpaceLike
+          jointToSpace.set(joint, s)
+          spaceToJoint.set(s, joint)
+        }
+        return s
+      },
+    }
+
+    const xrFrame = {
+      body,
+      getPose: (space: XRSpace) => {
+        const joint = spaceToJoint.get(space as XRBodySpaceLike)
+        const p = joint ? jointMap[joint] : undefined
+        return p ? createPose(p, { x: 0, y: 0, z: 0, w: 1 }) : undefined
+      },
+    } as unknown as XRFrame
+
+    const state: MockFrameState = {
+      gl: null,
+      renderer: {
+        xr: {
+          isPresenting: true,
+          getSession: () => ({ inputSources: [] }) as unknown as XRSession,
+          getReferenceSpace: () => ({}) as XRReferenceSpace,
+          getFrame: () => xrFrame,
+          getCamera: () => ({ position: new Vector3(0, 1.6, 0), quaternion: new Quaternion() }),
+        },
+      },
+      camera: { position: new Vector3(), quaternion: new Quaternion() },
+    }
+
+    const { ref, frames, rerender } = mountBodyHook({
+      roles: ['hips', 'leftFoot'],
+      footPitchOffset: 0,
+    })
+    invokeRegisteredFrames(frames, state)
+    expect(ref.current?.trackers.hips).toBeDefined()
+    expect(ref.current?.trackers.chest).toBeUndefined()
+    expect(ref.current?.trackers.leftFoot?.rotation?.angleTo(new Quaternion())).toBeCloseTo(alpha)
+
+    rerender({ roles: ['chest', 'leftFoot'], footPitchOffset: alpha })
+    invokeRegisteredFrames(frames, state)
+    expect(ref.current?.trackers.hips).toBeUndefined()
+    expect(ref.current?.trackers.chest).toBeDefined()
+    expect(ref.current?.trackers.leftFoot?.rotation?.angleTo(new Quaternion())).toBeCloseTo(0)
   })
 })

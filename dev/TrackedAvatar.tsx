@@ -3,12 +3,14 @@ import { type RefObject, useRef, useState } from 'react'
 import { Object3D, Quaternion, Vector3 } from 'three'
 import {
   applyArmIK,
+  applyFullBodyTracking,
   applyHandRotation,
   applyUpperBodyRotation,
   computeHeadOffsetFromRestPose,
   createTrackerSource,
   extractHeadRotationFromCamera,
   getAvatarRestHipsPosition,
+  hasFullBodyTrackers,
   measureLegLength,
   resetBodyYaw,
   type TorsoBendConfig,
@@ -19,7 +21,12 @@ import {
   wrapAngle,
   xrLocalToWorldPosition,
 } from '../src'
-import { useFingerCurl, useTrackingInput, useWebXRTrackingSource } from '../src/react'
+import {
+  useFingerCurl,
+  useTrackingInput,
+  useWebXRBodyTrackingSource,
+  useWebXRTrackingSource,
+} from '../src/react'
 import { type BodyMetrics, bodyMetricsKey, measureBodyMetrics } from './bodyMetrics'
 import { getXRManager, useFrame } from './r3f'
 import { type SimFrame, syncSimFrameToTrackerSource } from './simulation'
@@ -77,6 +84,7 @@ export function TrackedAvatar({
   const lastMetricsRef = useRef('')
 
   const webxrSource = useWebXRTrackingSource({ gripToWristOffset })
+  const webxrBodySource = useWebXRBodyTrackingSource()
   const [simSource] = useState(() => createTrackerSource({ id: 'simulation' }))
 
   // useTrackingInput が同フレーム内で最新のシミュレーション値を読めるよう、input フェーズで先に同期する
@@ -88,7 +96,7 @@ export function TrackedAvatar({
     { phase: 'input' },
   )
 
-  const frameRef = useTrackingInput([webxrSource, simSource])
+  const frameRef = useTrackingInput([webxrSource, webxrBodySource, simSource])
   const { updateFingerCurl } = useFingerCurl({ vrm })
 
   useFrame((state, delta) => {
@@ -136,43 +144,54 @@ export function TrackedAvatar({
       applyHandRotation(vrm, trackers)
       updateFingerCurl(frame?.fingers, delta)
     } else if (isPresenting && xr) {
-      const xrCamera = xr.getCamera()
-      if (xrCamera instanceof Object3D) {
-        xrCamera.getWorldPosition(_cameraWorldPos)
-        xrCamera.getWorldQuaternion(_cameraWorldQuat)
+      if (hasFullBodyTrackers(trackers)) {
+        applyFullBodyTracking(vrm, trackers, {
+          space: trackingSpace,
+          delta,
+          initialHipsPos: restPose.initialHipsPos,
+          legLength: restPose.legLength,
+          torsoBend,
+        })
+        updateFingerCurl(frame?.fingers, delta)
       } else {
-        xrLocalToWorldPosition(xrCamera.position, trackingSpace, _cameraWorldPos)
-        _cameraWorldQuat.copy(xrCamera.quaternion)
+        const xrCamera = xr.getCamera()
+        if (xrCamera instanceof Object3D) {
+          xrCamera.getWorldPosition(_cameraWorldPos)
+          xrCamera.getWorldQuaternion(_cameraWorldQuat)
+        } else {
+          xrLocalToWorldPosition(xrCamera.position, trackingSpace, _cameraWorldPos)
+          _cameraWorldQuat.copy(xrCamera.quaternion)
+        }
+
+        vrm.scene.updateMatrixWorld(true)
+        const head = extractHeadRotationFromCamera(vrm, _cameraWorldQuat)
+        const leftHandWorld = trackers.leftHand?.position
+          ? xrLocalToWorldPosition(trackers.leftHand.position, trackingSpace, _leftHandWorld)
+          : null
+        const rightHandWorld = trackers.rightHand?.position
+          ? xrLocalToWorldPosition(trackers.rightHand.position, trackingSpace, _rightHandWorld)
+          : null
+        const bodyYaw = updateBodyYaw(vrm, head.yaw, leftHandWorld, rightHandWorld, delta)
+        applyUpperBodyRotation(vrm, wrapAngle(head.yaw - bodyYaw), head.pitch, head.roll, torsoBend)
+
+        const headOffset = computeHeadOffsetFromRestPose(vrm, _cameraWorldPos, _relativeHeadChange)
+        updateHipsFromHeadTracking(
+          vrm,
+          headOffset,
+          restPose.initialHipsPos,
+          false,
+          restPose.legLength,
+          torsoBend,
+        )
+
+        vrm.scene.updateWorldMatrix(true, true)
+        const hips = vrm.humanoid.getNormalizedBoneNode('hips')
+        if (hips) hips.getWorldQuaternion(_bodyWorldQuat)
+        else vrm.scene.getWorldQuaternion(_bodyWorldQuat)
+        applyArmIK(vrm, trackers, _bodyWorldQuat, trackingSpace)
+        applyHandRotation(vrm, trackers)
+        updateFingerCurl(frame?.fingers, delta)
       }
-
-      vrm.scene.updateMatrixWorld(true)
-      const head = extractHeadRotationFromCamera(vrm, _cameraWorldQuat)
-      const leftHandWorld = trackers.leftHand?.position
-        ? xrLocalToWorldPosition(trackers.leftHand.position, trackingSpace, _leftHandWorld)
-        : null
-      const rightHandWorld = trackers.rightHand?.position
-        ? xrLocalToWorldPosition(trackers.rightHand.position, trackingSpace, _rightHandWorld)
-        : null
-      const bodyYaw = updateBodyYaw(vrm, head.yaw, leftHandWorld, rightHandWorld, delta)
-      applyUpperBodyRotation(vrm, wrapAngle(head.yaw - bodyYaw), head.pitch, head.roll, torsoBend)
-
-      const headOffset = computeHeadOffsetFromRestPose(vrm, _cameraWorldPos, _relativeHeadChange)
-      updateHipsFromHeadTracking(
-        vrm,
-        headOffset,
-        restPose.initialHipsPos,
-        false,
-        restPose.legLength,
-        torsoBend,
-      )
-
-      vrm.scene.updateWorldMatrix(true, true)
-      const hips = vrm.humanoid.getNormalizedBoneNode('hips')
-      if (hips) hips.getWorldQuaternion(_bodyWorldQuat)
-      else vrm.scene.getWorldQuaternion(_bodyWorldQuat)
-      applyArmIK(vrm, trackers, _bodyWorldQuat, trackingSpace)
-      applyHandRotation(vrm, trackers)
-      updateFingerCurl(frame?.fingers, delta)
     }
 
     vrm.update(delta)
