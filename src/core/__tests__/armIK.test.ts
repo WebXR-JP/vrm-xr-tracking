@@ -134,4 +134,31 @@ describe('applyArmIK と applyHandRotation', () => {
     expect(hand.getWorldPosition(new Vector3()).distanceTo(targetPos)).toBeLessThan(0.001)
     expect(hand.quaternion.angleTo(beforeHandRot)).toBeCloseTo(0)
   })
+
+  it('leftElbow トラッカー位置を与えると肘がその方向を向くように腕 IK が解かれる', () => {
+    const { vrm, hand } = createLeftArmVRM()
+    const targetHandPos = new Vector3(0.42, 1.35, -0.25)
+
+    // 肘を真上（+Y）に引き上げるヒントと、真後ろ（+Z）に引くヒントで lowerArm の位置が変わることを確認
+    const upElbowTrackers: Partial<Record<TrackerRole, TrackerPose>> = {
+      leftHand: { position: targetHandPos, rotation: null },
+      leftElbow: { position: new Vector3(0.32, 1.9, -0.1), rotation: null },
+    }
+    applyArmIK(vrm, upElbowTrackers, new Quaternion())
+    const lowerArm = vrm.humanoid?.getNormalizedBoneNode('leftLowerArm')
+    expect(lowerArm).toBeTruthy()
+    const elbowUpWorld = lowerArm!.getWorldPosition(new Vector3())
+    expect(hand.getWorldPosition(new Vector3()).distanceTo(targetHandPos)).toBeLessThan(0.001)
+    expect(elbowUpWorld.y).toBeGreaterThan(1.4)
+
+    const backElbowTrackers: Partial<Record<TrackerRole, TrackerPose>> = {
+      leftHand: { position: targetHandPos, rotation: null },
+      leftElbow: { position: new Vector3(0.32, 1.1, 0.35), rotation: null },
+    }
+    applyArmIK(vrm, backElbowTrackers, new Quaternion())
+    const elbowBackWorld = lowerArm!.getWorldPosition(new Vector3())
+    expect(hand.getWorldPosition(new Vector3()).distanceTo(targetHandPos)).toBeLessThan(0.001)
+    expect(elbowBackWorld.y).toBeLessThan(elbowUpWorld.y - 0.1)
+    expect(elbowBackWorld.z).toBeGreaterThan(elbowUpWorld.z + 0.1)
+  })
 })

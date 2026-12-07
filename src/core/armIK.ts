@@ -4,6 +4,7 @@ import type { TrackerPose, TrackerRole, TrackingSpaceTransform } from './types.j
 import { applyWorldRotationToBone, solveTwoBoneIK, VRM_FACING_OFFSET } from './vrIK.js'
 
 const _worldPos = new Vector3()
+const _elbowWorldPos = new Vector3()
 const _handWorldQuat = new Quaternion()
 
 /**
@@ -62,7 +63,11 @@ export function applyArmIK(
   sceneWorldQuat: Quaternion,
   space?: TrackingSpaceTransform,
 ): void {
-  const solveArm = (pose: TrackerPose | undefined, isLeft: boolean): void => {
+  const solveArm = (
+    pose: TrackerPose | undefined,
+    elbowPose: TrackerPose | undefined,
+    isLeft: boolean,
+  ): void => {
     if (!pose?.position) return
     const humanoid = vrm.humanoid
     const upperArm = humanoid?.getNormalizedBoneNode(isLeft ? 'leftUpperArm' : 'rightUpperArm')
@@ -71,11 +76,14 @@ export function applyArmIK(
     if (!upperArm || !lowerArm || !hand) return
 
     xrLocalToWorldPosition(pose.position, space, _worldPos)
-    solveTwoBoneIK(upperArm, lowerArm, hand, _worldPos, isLeft, sceneWorldQuat)
+    const elbowWorldPos = elbowPose?.position
+      ? xrLocalToWorldPosition(elbowPose.position, space, _elbowWorldPos)
+      : null
+    solveTwoBoneIK(upperArm, lowerArm, hand, _worldPos, isLeft, sceneWorldQuat, elbowWorldPos)
   }
 
-  solveArm(trackers.leftHand, true)
-  solveArm(trackers.rightHand, false)
+  solveArm(trackers.leftHand, trackers.leftElbow, true)
+  solveArm(trackers.rightHand, trackers.rightElbow, false)
 }
 
 /**

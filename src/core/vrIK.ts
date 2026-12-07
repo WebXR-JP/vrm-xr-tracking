@@ -77,6 +77,7 @@ export function computeGravityBasedPoleVector(
 
 /**
  * Two-Bone IKを解決する
+ * @param poleHintWorldPos 肘の目安となるワールド位置（省略時や縮退時は重力ベースのポールベクトルを使う）
  */
 export function solveTwoBoneIK(
   upperArm: Object3D,
@@ -85,6 +86,7 @@ export function solveTwoBoneIK(
   targetWorldPos: Vector3,
   isLeftArm: boolean,
   sceneWorldQuat: Quaternion,
+  poleHintWorldPos?: Vector3 | null,
 ): void {
   upperArm.quaternion.identity()
   upperArm.updateMatrixWorld(true)
@@ -115,7 +117,15 @@ export function solveTwoBoneIK(
 
   const targetDir = shoulderToTarget.clone().normalize()
 
-  const poleDir = computeGravityBasedPoleVector(
+  let poleDir: Vector3 | null = null
+  if (poleHintWorldPos) {
+    const toPole = poleHintWorldPos.clone().sub(upperArmWorldPos)
+    toPole.addScaledVector(targetDir, -toPole.dot(targetDir))
+    if (toPole.lengthSq() >= 1e-4) {
+      poleDir = toPole.normalize()
+    }
+  }
+  poleDir ??= computeGravityBasedPoleVector(
     upperArmWorldPos,
     targetWorldPos,
     isLeftArm,
