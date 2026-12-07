@@ -172,6 +172,23 @@ export interface WebXRTrackingSourceOptions {
   readonly controllerFingers?: ControllerFingerSynthesizer | false
 }
 
+/**
+ * `space` の姿勢を取得する。`space` が無い・姿勢が無効・例外のときは `undefined`。
+ * セッション再入場直後、旧セッションの XRSpace が残っている間は `getPose` が例外を投げる。
+ */
+function locatePose(
+  xrFrame: XRFrame,
+  space: XRSpace | null | undefined,
+  referenceSpace: XRReferenceSpace,
+): XRPose | undefined {
+  if (!space) return undefined
+  try {
+    return xrFrame.getPose(space, referenceSpace) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 function createPoseBuffer(): { position: Vector3; rotation: Quaternion } {
   return { position: new Vector3(), rotation: new Quaternion() }
 }
@@ -266,52 +283,38 @@ export function createWebXRTrackingSource(
       return
     }
 
-    const isHand = Boolean(inputSource.hand)
-    const space = isHand
-      ? (inputSource.hand?.get('wrist') ?? null)
-      : (inputSource.gripSpace ?? null)
-    if (space) {
-      let pose: XRPose | undefined
-      try {
-        pose = xrFrame.getPose(space, referenceSpace)
-      } catch {
-        // セッション再入場直後、旧セッションの XRSpace が残っている間は前回値を維持する
-        pose = undefined
-      }
-      if (pose) {
-        const buffer = handBuffers[side]
-        const pos = pose.transform.position
-        const ori = pose.transform.orientation
-        buffer.rotation.set(ori.x, ori.y, ori.z, ori.w)
-        buffer.position.set(pos.x, pos.y, pos.z)
+    // Servo（xrift-native）など、コントローラーの入力ソースにも XRHand を付ける実装がある。
+    // コントローラーを握っていて手首の関節が取れないフレームは、gripSpace の姿勢へ切り替える。
+    const hand = inputSource.hand ?? null
+    const wristPose = hand ? locatePose(xrFrame, hand.get('wrist'), referenceSpace) : undefined
+    const usedHand = wristPose !== undefined
+    const pose = wristPose ?? locatePose(xrFrame, inputSource.gripSpace, referenceSpace)
+    if (pose) {
+      const buffer = handBuffers[side]
+      const pos = pose.transform.position
+      const ori = pose.transform.orientation
+      buffer.rotation.set(ori.x, ori.y, ori.z, ori.w)
+      buffer.position.set(pos.x, pos.y, pos.z)
 
-        if (isHand) {
-          normalizeWebXRHandRotation(buffer.rotation, side, buffer.rotation)
-        } else {
-          normalizeWebXRControllerRotation(buffer.rotation, side, buffer.rotation)
-          applyGripToWristOffset(
-            buffer.position,
-            buffer.rotation,
-            side,
-            gripOffset,
-            buffer.position,
-          )
-        }
-
-        trackers[role] = buffer
-        hasSidePose[side] = true
-      } else if (!hasSidePose[side]) {
-        delete trackers[role]
+      if (usedHand) {
+        normalizeWebXRHandRotation(buffer.rotation, side, buffer.rotation)
+      } else {
+        normalizeWebXRControllerRotation(buffer.rotation, side, buffer.rotation)
+        applyGripToWristOffset(buffer.position, buffer.rotation, side, gripOffset, buffer.position)
       }
+
+      trackers[role] = buffer
+      hasSidePose[side] = true
     } else if (!hasSidePose[side]) {
       delete trackers[role]
     }
 
     // 指の読み取り（ハンドトラッキングまたはコントローラーボタンからの合成）
-    if (isHand && inputSource.hand) {
+    // 手首が取れずグリップへ切り替えたフレームは、コントローラーのボタンから指を合成する
+    if (hand && (usedHand || !inputSource.gamepad)) {
       if (
         options.readHandFingers !== false &&
-        readHandFingers(xrFrame, inputSource.hand, referenceSpace, side, handFingersOut[side])
+        readHandFingers(xrFrame, hand, referenceSpace, side, handFingersOut[side])
       ) {
         fingerData.fingers[side] = fingerCurlsBuffer[side]
         if (fingerData.spread) fingerData.spread[side] = fingerSpreadBuffer[side]

@@ -213,6 +213,55 @@ describe('createWebXRTrackingSource', () => {
     expect(frame?.trackers.leftHand?.rotation?.angleTo(new Quaternion())).toBeCloseTo(0)
   })
 
+  it('XRHand 付きのコントローラーで手首が取れないときは gripSpace の姿勢と gamepad の指を使う', () => {
+    // Servo（xrift-native）はコントローラーの入力ソースにも XRHand を付け、握っている間は手首が無効になる
+    const gripSpace = {} as XRSpace
+    const wristSpace = {} as XRJointSpace
+    const gamepad = createMockGamepad(0.9, 0.5)
+    const inputSource = {
+      ...createHandInputSource('right', wristSpace, gripSpace),
+      gamepad,
+    } as XRInputSource
+    const gripPose = createPose({ x: 0.3, y: 1.1, z: -0.2 }, { x: 0, y: 0, z: 0, w: 1 })
+    const wristPose = createPose(
+      { x: 0.25, y: 1.4, z: -0.3 },
+      {
+        x: TPOSE_WRIST_RIGHT.x,
+        y: TPOSE_WRIST_RIGHT.y,
+        z: TPOSE_WRIST_RIGHT.z,
+        w: TPOSE_WRIST_RIGHT.w,
+      },
+    )
+    let wristValid = false
+    const xrFrame = {
+      getPose: (space: XRSpace) => {
+        if (space === wristSpace) return wristValid ? wristPose : undefined
+        if (space === gripSpace) return gripPose
+        return undefined
+      },
+    } as unknown as XRFrame
+    const xr: XRManagerLike = {
+      isPresenting: true,
+      getSession: () => ({ inputSources: [inputSource] }) as unknown as XRSession,
+      getReferenceSpace: () => ({}) as XRReferenceSpace,
+      getFrame: () => xrFrame,
+      getCamera: () => ({ position: new Vector3(), quaternion: new Quaternion() }),
+    }
+
+    const source = createWebXRTrackingSource({ getXR: () => xr, gripToWristOffset: 0 })
+    const frame = source.sample(0.016)
+    expect(frame?.trackers.rightHand?.position?.toArray()).toEqual([0.3, 1.1, -0.2])
+    const expectedRot = normalizeWebXRControllerRotation(new Quaternion(), 'right')
+    expect(frame?.trackers.rightHand?.rotation?.angleTo(expectedRot)).toBeCloseTo(0)
+    expect(frame?.fingers?.fingers.right?.index).toBe(0.9)
+
+    // 手首が取れるようになったら手首を優先する
+    wristValid = true
+    const handFrame = source.sample(0.016)
+    expect(handFrame?.trackers.rightHand?.position?.toArray()).toEqual([0.25, 1.4, -0.3])
+    expect(handFrame?.trackers.rightHand?.rotation?.angleTo(new Quaternion())).toBeCloseTo(0)
+  })
+
   it('コントローラーの gamepad から指の曲がりを合成でき、controllerFingers: false で無効化できる', () => {
     const leftSpace = {} as XRSpace
     const gamepad = createMockGamepad(0.9, 0.5)
