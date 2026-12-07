@@ -69,8 +69,17 @@ const _hipToTarget = new Vector3()
 const _targetDir = new Vector3()
 const _poleDir = new Vector3()
 const _hipsFwd = new Vector3()
+const _hipsDown = new Vector3()
+const _hipsRight = new Vector3()
+const _refPole = new Vector3()
+const _refSwingQuat = new Quaternion()
+const _fallbackPole = new Vector3()
 const _footFwd = new Vector3()
+const _footPole = new Vector3()
 const _footWorldQuat = new Quaternion()
+const _kneePerp = new Vector3()
+const _kneeLat = new Vector3()
+const _outwardAxis = new Vector3()
 const _rotAxis = new Vector3()
 const _targetUpperDir = new Vector3()
 const _initialUpperDir = new Vector3()
@@ -112,8 +121,20 @@ const FBT_ROLES: readonly TrackerRole[] = [
 /** 背骨の頭追従傾きの最大角（rad、60°） */
 const MAX_SPINE_AIM_ANGLE = Math.PI / 3
 
-/** 膝フォールバック時に、足向きと腰向きを混ぜる際の内積下限 */
-const FOOT_HIPS_OPPOSING_DOT = -0.7
+/** 足向きポールを基準ポールへ混ぜる際、最大ブレンド率（50%）に達する内積閾値（cos(60°)） */
+const FOOT_POLE_FULL_BLEND_DOT = 0.5
+
+/**
+ * 膝トラッカーの直交成分が大腿長に対してこの比率未満のとき、フォールバック方向を補って
+ * 直立付近や微小な後方ノイズによる横跳ね・反転を抑えるヒューリスティック比率（大腿 0.4m で 4cm 相当）
+ */
+const KNEE_POLE_STABILIZE_RATIO = 0.1
+
+/** 解剖学的基準ポールからの膝の外側許容角（rad、85°。あぐら等の外旋を許容しつつ 90° 超の後方折れを防ぐ） */
+const MAX_KNEE_OUTWARD_ANGLE = (85 * Math.PI) / 180
+
+/** 解剖学的基準ポールからの膝の内側許容角（rad、75°。内股等を許容しつつ 90° 超の後方折れを防ぐ） */
+const MAX_KNEE_INWARD_ANGLE = (75 * Math.PI) / 180
 
 /** 前フレームで脚 IK を適用した VRM（足トラッカー消失時に 1 回だけ脚ボーンをリセットする） */
 const _fbtLegActiveVrms = new WeakSet<VRM>()
@@ -145,47 +166,96 @@ function projectOrthogonalNormalized(v: Vector3, normal: Vector3, out: Vector3):
   return true
 }
 
+function computeAnatomicalKneePole(
+  hipsWorldQuat: Quaternion,
+  targetDir: Vector3,
+  out: Vector3,
+): void {
+  // ADR: hipsFwd の直交射影では脚が水平を超えたときや腰が 90° 以上前傾したときにポールが 180° 反転する。
+  // 腰の標準下向き（-Y）を targetDir へ回す最短弧回転で腰正面（+Z）を平行移動し、全方向で連続かつ腰姿勢に追従する基準ポールを得る。
+  _hipsDown.set(0, -1, 0).applyQuaternion(hipsWorldQuat)
+  _hipsFwd.set(0, 0, 1).applyQuaternion(hipsWorldQuat)
+  _hipsRight.set(1, 0, 0).applyQuaternion(hipsWorldQuat)
+  setQuaternionFromUnitVectorsSafe(_hipsDown, targetDir, _hipsRight, _refSwingQuat)
+  out.copy(_hipsFwd).applyQuaternion(_refSwingQuat).normalize()
+}
+
 function resolveKneePole(
   kneePose: TrackerPose | undefined,
   footPose: TrackerPose,
   upperLegWorldPos: Vector3,
   targetDir: Vector3,
   hipsWorldQuat: Quaternion,
+  upperLen: number,
   isLeft: boolean,
   space: TrackingSpaceTransform | undefined,
   out: Vector3,
 ): void {
-  if (kneePose?.position) {
-    xrLocalToWorldPosition(kneePose.position, space, _kneeWorldPos)
-    _kneeWorldPos.sub(upperLegWorldPos)
-    if (projectOrthogonalNormalized(_kneeWorldPos, targetDir, out)) {
-      return
-    }
-  }
+  computeAnatomicalKneePole(hipsWorldQuat, targetDir, _refPole)
+  _fallbackPole.copy(_refPole)
 
-  _hipsFwd.set(0, 0, 1).applyQuaternion(hipsWorldQuat)
   if (footPose.rotation) {
     xrLocalToWorldRotation(footPose.rotation, space, _footWorldQuat).multiply(VRM_FACING_OFFSET)
     _footFwd.set(0, 0, 1).applyQuaternion(_footWorldQuat)
-    if (_hipsFwd.dot(_footFwd) > FOOT_HIPS_OPPOSING_DOT) {
-      _hipsFwd.add(_footFwd).multiplyScalar(0.5)
+    if (projectOrthogonalNormalized(_footFwd, targetDir, _footPole)) {
+      const align = _footPole.dot(_refPole)
+      // 基準ポールと反対側を向いた足向き（爪先下げ等）は逆関節の要因になるため混ぜない
+      if (align > 0) {
+        const weight = 0.5 * Math.min(1, align / FOOT_POLE_FULL_BLEND_DOT)
+        _fallbackPole
+          .multiplyScalar(1 - weight)
+          .addScaledVector(_footPole, weight)
+          .normalize()
+      }
     }
   }
-  if (projectOrthogonalNormalized(_hipsFwd, targetDir, out)) {
+
+  if (!kneePose?.position) {
+    out.copy(_fallbackPole)
     return
   }
 
-  _hipsFwd.set(0, 1, 0)
-  if (projectOrthogonalNormalized(_hipsFwd, targetDir, out)) {
+  xrLocalToWorldPosition(kneePose.position, space, _kneeWorldPos)
+  _kneeWorldPos.sub(upperLegWorldPos)
+  _kneePerp.copy(_kneeWorldPos).addScaledVector(targetDir, -_kneeWorldPos.dot(targetDir))
+
+  const fwd = _kneePerp.dot(_refPole)
+  _kneeLat.copy(_kneePerp).addScaledVector(_refPole, -fwd)
+
+  // 後方成分（fwd < 0）を除去しつつ、直立付近や微小後方ズレではフォールバック方向を補って極端な横跳ねを抑える
+  const stabilizeDist = upperLen * KNEE_POLE_STABILIZE_RATIO
+  const safeFwd = Math.max(0, fwd)
+  const fallbackBias = Math.max(0, stabilizeDist - fwd)
+  out
+    .copy(_refPole)
+    .multiplyScalar(safeFwd)
+    .add(_kneeLat)
+    .addScaledVector(_fallbackPole, fallbackBias)
+
+  if (out.lengthSq() < 1e-8) {
+    out.copy(_fallbackPole)
     return
   }
+  out.normalize()
 
-  _hipsFwd.set(isLeft ? 1 : -1, 0, 0).applyQuaternion(hipsWorldQuat)
-  if (projectOrthogonalNormalized(_hipsFwd, targetDir, out)) {
-    return
+  if (isLeft) {
+    _outwardAxis.crossVectors(_refPole, targetDir)
+  } else {
+    _outwardAxis.crossVectors(targetDir, _refPole)
   }
+  if (_outwardAxis.lengthSq() < 1e-8) return
+  _outwardAxis.normalize()
 
-  out.set(0, 0, 1)
+  // 解剖学的基準ポールからの左右角度をクランプし、極端な内外旋入力でも 90° を超えて後方へ折れないようにする
+  const angle = Math.atan2(out.dot(_outwardAxis), out.dot(_refPole))
+  const clampedAngle = Math.max(-MAX_KNEE_INWARD_ANGLE, Math.min(MAX_KNEE_OUTWARD_ANGLE, angle))
+  if (clampedAngle !== angle) {
+    out
+      .copy(_refPole)
+      .multiplyScalar(Math.cos(clampedAngle))
+      .addScaledVector(_outwardAxis, Math.sin(clampedAngle))
+      .normalize()
+  }
 }
 
 function solveLegTwoBoneIK(
@@ -230,7 +300,17 @@ function solveLegTwoBoneIK(
     (2 * upperLen * clampedDist)
   const thighAngle = Math.acos(Math.max(-1, Math.min(1, cosThigh)))
 
-  resolveKneePole(kneePose, footPose, _hipPos, _targetDir, hipsWorldQuat, isLeft, space, _poleDir)
+  resolveKneePole(
+    kneePose,
+    footPose,
+    _hipPos,
+    _targetDir,
+    hipsWorldQuat,
+    upperLen,
+    isLeft,
+    space,
+    _poleDir,
+  )
 
   _rotAxis.crossVectors(_targetDir, _poleDir)
   if (_rotAxis.lengthSq() > 1e-6) {
@@ -258,12 +338,19 @@ function solveLegTwoBoneIK(
   }
   _upperWorldQuat.premultiply(_swingQuat)
 
-  // 脚を左右へ開いたときも太ももの正面（+Z）が膝の向き（_poleDir）へ揃うよう長軸回りのねじれを合わせる
+  // 脚を左右へ開いたときも太ももの正面（+Z）が膝の向きへ揃うよう長軸回りのねじれを合わせる。
+  // _poleDir の直交射影では thighAngle > 90° のときに符号反転して太ももが裏返るため、
+  // (_targetDir, _poleDir) 平面上で _targetUpperDir に直交する屈曲面の法線を直接求める。
   _curFwd.set(0, 0, 1).applyQuaternion(_upperWorldQuat)
+  _desiredFwd
+    .copy(_poleDir)
+    .multiplyScalar(Math.cos(thighAngle))
+    .addScaledVector(_targetDir, -Math.sin(thighAngle))
   if (
     projectOrthogonalNormalized(_curFwd, _targetUpperDir, _curFwd) &&
-    projectOrthogonalNormalized(_poleDir, _targetUpperDir, _desiredFwd)
+    _desiredFwd.lengthSq() > 1e-6
   ) {
+    _desiredFwd.normalize()
     setQuaternionFromUnitVectorsSafe(_curFwd, _desiredFwd, _targetUpperDir, _twistQuat)
     _upperWorldQuat.premultiply(_twistQuat)
   }

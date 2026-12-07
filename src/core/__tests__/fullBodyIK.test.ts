@@ -20,9 +20,16 @@ interface FullBodyRig {
 /**
  * VRM 1.0 規約（アバターローカル +Z 前、vrm.scene を Ry(π) でワールド -Z 正面に配置）のフルボディリグを構築する。
  */
-function createFullBodyTestVRM(options?: { withChest?: boolean; withNeck?: boolean }): FullBodyRig {
+function createFullBodyTestVRM(options?: {
+  withChest?: boolean
+  withNeck?: boolean
+  upperLegLength?: number
+  lowerLegLength?: number
+}): FullBodyRig {
   const withChest = options?.withChest ?? true
   const withNeck = options?.withNeck ?? true
+  const upperLegLength = options?.upperLegLength ?? 0.4
+  const lowerLegLength = options?.lowerLegLength ?? 0.4
 
   const scene = new Object3D()
   scene.rotation.set(0, Math.PI, 0)
@@ -54,12 +61,12 @@ function createFullBodyTestVRM(options?: { withChest?: boolean; withNeck?: boole
   addBone('rightHand', rightLowerArm, -0.24, 0, 0)
 
   const leftUpperLeg = addBone('leftUpperLeg', hips, 0.1, -0.05, 0)
-  const leftLowerLeg = addBone('leftLowerLeg', leftUpperLeg, 0, -0.4, 0)
-  addBone('leftFoot', leftLowerLeg, 0, -0.4, 0)
+  const leftLowerLeg = addBone('leftLowerLeg', leftUpperLeg, 0, -upperLegLength, 0)
+  addBone('leftFoot', leftLowerLeg, 0, -lowerLegLength, 0)
 
   const rightUpperLeg = addBone('rightUpperLeg', hips, -0.1, -0.05, 0)
-  const rightLowerLeg = addBone('rightLowerLeg', rightUpperLeg, 0, -0.4, 0)
-  addBone('rightFoot', rightLowerLeg, 0, -0.4, 0)
+  const rightLowerLeg = addBone('rightLowerLeg', rightUpperLeg, 0, -upperLegLength, 0)
+  addBone('rightFoot', rightLowerLeg, 0, -lowerLegLength, 0)
 
   scene.updateMatrixWorld(true)
 
@@ -362,5 +369,162 @@ describe('applyLegIK と applyFullBodyTracking', () => {
       0.001,
     )
     expect(rig.bones.leftLowerLeg.getWorldPosition(new Vector3()).z).toBeLessThan(-0.1)
+  })
+
+  it('膝トラッカーが股関節〜足首ラインのわずかに後方（2cm）にあっても左右とも逆関節にならず前方へ曲がる', () => {
+    const rig = createFullBodyTestVRM()
+    const trackers = buildRest6PointTrackers(rig)
+    const leftFootPos = new Vector3(-0.1, 0.15, 0)
+    const rightFootPos = new Vector3(0.1, 0.15, 0)
+
+    trackers.leftFoot = { position: leftFootPos, rotation: new Quaternion() }
+    trackers.rightFoot = { position: rightFootPos, rotation: new Quaternion() }
+    trackers.leftKnee = { position: new Vector3(-0.1, 0.5, 0.02), rotation: null }
+    trackers.rightKnee = { position: new Vector3(0.1, 0.5, 0.02), rotation: null }
+
+    applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
+
+    expect(rig.bones.leftFoot.getWorldPosition(new Vector3()).distanceTo(leftFootPos)).toBeLessThan(
+      0.001,
+    )
+    expect(
+      rig.bones.rightFoot.getWorldPosition(new Vector3()).distanceTo(rightFootPos),
+    ).toBeLessThan(0.001)
+
+    const leftHipWorld = rig.bones.leftUpperLeg.getWorldPosition(new Vector3())
+    const leftKneeWorld = rig.bones.leftLowerLeg.getWorldPosition(new Vector3())
+    const rightHipWorld = rig.bones.rightUpperLeg.getWorldPosition(new Vector3())
+    const rightKneeWorld = rig.bones.rightLowerLeg.getWorldPosition(new Vector3())
+
+    expect(leftKneeWorld.z).toBeLessThan((leftHipWorld.z + leftFootPos.z) / 2 - 0.05)
+    expect(rightKneeWorld.z).toBeLessThan((rightHipWorld.z + rightFootPos.z) / 2 - 0.05)
+
+    // すねが太ももローカルで後方（-Z）へ屈曲していることを確かめる（逆関節なら +Z へ折れる）
+    const leftShinInUpper = new Vector3(0, -1, 0).applyQuaternion(rig.bones.leftLowerLeg.quaternion)
+    const rightShinInUpper = new Vector3(0, -1, 0).applyQuaternion(
+      rig.bones.rightLowerLeg.quaternion,
+    )
+    expect(leftShinInUpper.z).toBeLessThan(-0.1)
+    expect(rightShinInUpper.z).toBeLessThan(-0.1)
+  })
+
+  it('膝トラッカーが大きく後方（25cm）にあっても逆関節や極端な横跳ねを起こさず前方へ曲がる', () => {
+    const rig = createFullBodyTestVRM()
+    const trackers = buildRest6PointTrackers(rig)
+    const leftFootPos = new Vector3(-0.1, 0.15, 0)
+
+    trackers.leftFoot = { position: leftFootPos, rotation: new Quaternion() }
+    trackers.leftKnee = { position: new Vector3(-0.1, 0.5, 0.25), rotation: null }
+
+    applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
+
+    const leftHipWorld = rig.bones.leftUpperLeg.getWorldPosition(new Vector3())
+    const leftKneeWorld = rig.bones.leftLowerLeg.getWorldPosition(new Vector3())
+
+    expect(leftKneeWorld.z).toBeLessThan((leftHipWorld.z + leftFootPos.z) / 2 - 0.05)
+    expect(Math.abs(leftKneeWorld.x - leftHipWorld.x)).toBeLessThan(0.05)
+  })
+
+  it('極端な外側・内側の膝トラッカーでも逆関節を防ぎつつ、あぐら相当の外側開きは維持される', () => {
+    const outwardRig = createFullBodyTestVRM()
+    const outwardTrackers = buildRest6PointTrackers(outwardRig)
+    const outwardFootPos = new Vector3(-0.1, 0.25, -0.15)
+    outwardTrackers.leftFoot = { position: outwardFootPos, rotation: new Quaternion() }
+    // 外側へ大きく開きつつ後方ノイズが混入した状態でも、外側開きを保ちながら後方折れを防ぐ
+    outwardTrackers.leftKnee = { position: new Vector3(-0.45, 0.55, 0.02), rotation: null }
+
+    applyFullBodyTracking(outwardRig.vrm, outwardTrackers, { delta: 1 / 60 })
+
+    const outwardHip = outwardRig.bones.leftUpperLeg.getWorldPosition(new Vector3())
+    const outwardKnee = outwardRig.bones.leftLowerLeg.getWorldPosition(new Vector3())
+    expect(outwardKnee.x).toBeLessThan(-0.2)
+    expect(outwardKnee.z).toBeLessThan((outwardHip.z + outwardFootPos.z) / 2)
+
+    const inwardRig = createFullBodyTestVRM()
+    const inwardTrackers = buildRest6PointTrackers(inwardRig)
+    const inwardFootPos = new Vector3(-0.1, 0.2, 0)
+    inwardTrackers.leftFoot = { position: inwardFootPos, rotation: new Quaternion() }
+    inwardTrackers.leftKnee = { position: new Vector3(0.35, 0.5, 0.15), rotation: null }
+
+    applyFullBodyTracking(inwardRig.vrm, inwardTrackers, { delta: 1 / 60 })
+
+    const inwardHip = inwardRig.bones.leftUpperLeg.getWorldPosition(new Vector3())
+    const inwardKnee = inwardRig.bones.leftLowerLeg.getWorldPosition(new Vector3())
+    expect(inwardKnee.z).toBeLessThan((inwardHip.z + inwardFootPos.z) / 2)
+  })
+
+  it('6点 FBT で足を前方へ伸ばし爪先を下げた（底屈 45°）姿勢でも膝が下向き逆関節にならない', () => {
+    const rig = createFullBodyTestVRM()
+    const trackers = buildRest6PointTrackers(rig)
+    const leftFootPos = new Vector3(-0.1, 0.65, -0.63)
+    // XR 空間（-Z 前・+X 右）で爪先を下げる底屈は X 軸回りの負回転
+    const plantarflexRot = new Quaternion().setFromAxisAngle(X_AXIS, -Math.PI / 4)
+
+    trackers.leftFoot = { position: leftFootPos, rotation: plantarflexRot }
+
+    applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
+
+    const leftHipWorld = rig.bones.leftUpperLeg.getWorldPosition(new Vector3())
+    const leftKneeWorld = rig.bones.leftLowerLeg.getWorldPosition(new Vector3())
+
+    expect(rig.bones.leftFoot.getWorldPosition(new Vector3()).distanceTo(leftFootPos)).toBeLessThan(
+      0.001,
+    )
+    expect(leftKneeWorld.y).toBeGreaterThan((leftHipWorld.y + leftFootPos.y) / 2)
+  })
+
+  it('6点 FBT で足を腰より高く前方へ上げた（ハイキック）姿勢でも膝が下向き逆関節にならない', () => {
+    const rig = createFullBodyTestVRM()
+    const trackers = buildRest6PointTrackers(rig)
+    const leftFootPos = new Vector3(-0.1, 1.05, -0.55)
+
+    trackers.leftFoot = { position: leftFootPos, rotation: new Quaternion() }
+
+    applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
+
+    const leftHipWorld = rig.bones.leftUpperLeg.getWorldPosition(new Vector3())
+    const leftKneeWorld = rig.bones.leftLowerLeg.getWorldPosition(new Vector3())
+
+    expect(rig.bones.leftFoot.getWorldPosition(new Vector3()).distanceTo(leftFootPos)).toBeLessThan(
+      0.001,
+    )
+    expect(leftKneeWorld.y).toBeGreaterThan((leftHipWorld.y + leftFootPos.y) / 2)
+  })
+
+  it('腰を 95° 前傾（前屈）した状態でも膝が後方へ折れず前方へ曲がる', () => {
+    const rig = createFullBodyTestVRM()
+    const trackers = buildRest6PointTrackers(rig)
+    // XR 空間（-Z 前・+X 右）で前屈は X 軸回りの負回転
+    const forwardBendRot = new Quaternion().setFromAxisAngle(X_AXIS, (-95 * Math.PI) / 180)
+    const leftFootPos = new Vector3(-0.1, 0.15, 0)
+
+    trackers.hips = { position: new Vector3(0, 0.85, 0), rotation: forwardBendRot }
+    trackers.leftFoot = { position: leftFootPos, rotation: new Quaternion() }
+
+    applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
+
+    const leftHipWorld = rig.bones.leftUpperLeg.getWorldPosition(new Vector3())
+    const leftKneeWorld = rig.bones.leftLowerLeg.getWorldPosition(new Vector3())
+    expect(leftKneeWorld.z).toBeLessThan((leftHipWorld.z + leftFootPos.z) / 2)
+  })
+
+  it('すねが太ももより長いアバターで深くしゃがんだ（thighAngle > 90°）ときも太もも正面が裏返らない', () => {
+    const rig = createFullBodyTestVRM({ upperLegLength: 0.35, lowerLegLength: 0.45 })
+    const trackers = buildRest6PointTrackers(rig)
+    const leftFootPos = new Vector3(-0.1, 0.6, 0)
+
+    trackers.leftFoot = { position: leftFootPos, rotation: new Quaternion() }
+
+    applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
+
+    expect(rig.bones.leftFoot.getWorldPosition(new Vector3()).distanceTo(leftFootPos)).toBeLessThan(
+      0.001,
+    )
+
+    // 膝が前へ突き出て太ももが水平より上を向いたとき、太もも正面（VRM ローカル +Z）は上向き（+Y）になる
+    const upperFrontWorld = new Vector3(0, 0, 1).applyQuaternion(
+      rig.bones.leftUpperLeg.getWorldQuaternion(new Quaternion()),
+    )
+    expect(upperFrontWorld.y).toBeGreaterThan(0.5)
   })
 })
