@@ -15,6 +15,12 @@ import {
   DEFAULT_GRIP_TO_WRIST_OFFSET,
   type WebXRTrackingSourceOptions,
 } from '../core/webxrSource.js'
+import {
+  createXRiftNativeTrackerSource,
+  WIVRN_PICO_TRACKER_ROLE_MAP,
+  type XRiftNativeTrackerSource,
+  type XRiftNativeTrackerSourceOptions,
+} from '../core/xriftNativeTrackerSource.js'
 import { type R3FFrameStateLike, resolveXRManager, useInputFrame } from './r3fAdapter.js'
 
 /** {@link useWebXRTrackingSource} の設定 */
@@ -25,6 +31,9 @@ export type UseWebXRTrackingSourceOptions = Omit<
 
 /** {@link useWebXRBodyTrackingSource} の設定 */
 export type UseWebXRBodyTrackingSourceOptions = Omit<WebXRBodyTrackingSourceOptions, 'getXR'>
+
+/** {@link useXRiftNativeTrackerSource} の設定 */
+export type UseXRiftNativeTrackerSourceOptions = Omit<XRiftNativeTrackerSourceOptions, 'getXR'>
 
 function resolveGripOffset(option: number | (() => number) | undefined): number {
   if (typeof option === 'function') return option()
@@ -106,6 +115,39 @@ export function useWebXRBodyTrackingSource(
       roles: () => resolveBodyRoles(optionsRef.current?.roles),
       footPitchOffset: () => resolveFootPitchOffset(optionsRef.current?.footPitchOffset),
       staleTimeoutSeconds: options?.staleTimeoutSeconds,
+    }),
+  )
+
+  return source
+}
+
+/**
+ * R3F のフレーム状態を接続した xrift-native のトラッカー入力ソース（`XRFrame.xriftGetTrackers`）を返すフック。
+ *
+ * @param options - ソース名やデバイス名 → 部位の表。`roleMap` は再レンダーごとに動的に反映される。
+ * @returns {@link createXRiftNativeTrackerSource} のソース。API が無いブラウザでは常に `null` を返す。
+ * @remarks
+ * 同一コンポーネント内で {@link useTrackingInput} に渡す場合は、本フックを {@link useTrackingInput} より前に呼び出すこと。
+ */
+export function useXRiftNativeTrackerSource(
+  options?: UseXRiftNativeTrackerSourceOptions,
+): XRiftNativeTrackerSource {
+  const frameStateRef = useRef<R3FFrameStateLike | null>(null)
+  const optionsRef = useRef(options)
+  optionsRef.current = options
+
+  useInputFrame((state) => {
+    frameStateRef.current = state
+  })
+
+  const [source] = useState(() =>
+    createXRiftNativeTrackerSource({
+      id: options?.id,
+      getXR: () => (frameStateRef.current ? resolveXRManager(frameStateRef.current) : undefined),
+      roleMap: () => {
+        const roleMap = optionsRef.current?.roleMap
+        return typeof roleMap === 'function' ? roleMap() : (roleMap ?? WIVRN_PICO_TRACKER_ROLE_MAP)
+      },
     }),
   )
 

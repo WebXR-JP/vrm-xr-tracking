@@ -123,6 +123,21 @@ function BodyTrackedAvatar({ vrm }: { vrm: VRM }) {
 }
 ```
 
+### xrift-native での外部トラッカー（中継なし）
+
+xrift-native（Servo ベースのネイティブクライアント）は、OpenXR ランタイム（WiVRn / Monado）の汎用トラッカーを `XRFrame.xriftGetTrackers(referenceSpace)` で返します。`useXRiftNativeTrackerSource()`（core では `createXRiftNativeTrackerSource`）を `useWebXRTrackingSource()` の後ろに並べると、WebSocket などの中継なしで腰・肘・膝・足のトラッカーを使えます。API が無いブラウザでは常に `null` を返すので、ほかのソースと並べたままで構いません。
+
+```tsx
+const webxr = useWebXRTrackingSource()
+const native = useXRiftNativeTrackerSource() // 既定は WiVRn + PICO Motion Tracker の順
+const [composite] = useState(() => createCompositeTrackingSource([webxr, native]))
+const calibratedSource = useCalibratedTrackingSource(composite)
+const frameRef = useTrackingInput([calibratedSource])
+```
+
+- デバイス名と部位の対応は `roleMap` で変えられます（`parseTrackerRoleMapSpec('hips=#1,leftFoot=#6')` の `#N` は `WiVRn Generic Tracker #N` の略）
+- 回転はトラッカー本体の向きなので、次の節のキャリブレーション（`calibrate()`）を通してから使います
+
 ### 6 点以上トラッキング時のトラッカーキャリブレーション
 
 6 点以上のトラッカー（腰・両足などの身体トラッカーを含む FBT 構成）を使う場合は、`useCalibratedTrackingSource`（core では `createCalibratedTrackingSource`）で入力ソースをラップし、ユーザーが直立 T ポーズを取ったタイミングで `calibrate()` を呼び出します。再キャリブレーション時は二重補正を防ぐため `calibratedSource.getRawFrame()?.trackers` を渡してください。

@@ -15,7 +15,9 @@ export {
 export {
   type UseWebXRBodyTrackingSourceOptions,
   type UseWebXRTrackingSourceOptions,
+  type UseXRiftNativeTrackerSourceOptions,
   useTrackingInput,
   useWebXRBodyTrackingSource,
   useWebXRTrackingSource,
+  useXRiftNativeTrackerSource,
 } from './useTrackingInput.js'
