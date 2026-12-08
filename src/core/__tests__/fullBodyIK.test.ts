@@ -139,7 +139,8 @@ describe('applyLegIK と applyFullBodyTracking', () => {
     trackers.hips = { position: hipsPos, rotation: hipsRot }
     trackers.leftFoot = { position: leftFootPos, rotation: leftFootRot }
     trackers.rightFoot = { position: rightFootPos, rotation: rightFootRot }
-    trackers.head = { position: new Vector3(0, 1.48, -0.05), rotation: headRot }
+    // 頭の位置を与えると、目を HMD に重ねるために腰が動く。腰と脚の追従だけを見るので、頭は回転だけにする
+    trackers.head = { position: null, rotation: headRot }
 
     applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
 
@@ -312,6 +313,9 @@ describe('applyLegIK と applyFullBodyTracking', () => {
       footMountRot,
       footMountLocalOffset,
     )
+
+    // 頭の位置を与えると、目を HMD に重ねるために腰が動く。腰と脚の追従だけを見るので、頭は回転だけにする
+    source.setTracker('head', null, rawRest.head!.rotation)
 
     const frame = calibratedSource.sample(1 / 60)
     expect(frame).not.toBeNull()
@@ -491,6 +495,32 @@ describe('applyLegIK と applyFullBodyTracking', () => {
     expect(leftKneeWorld.y).toBeGreaterThan((leftHipWorld.y + leftFootPos.y) / 2)
   })
 
+  it('体を丸めて頭が腰に近づいたとき、目が HMD に重なるよう腰がずれ、足はトラッカーに届いたまま', () => {
+    const rig = createFullBodyTestVRM()
+    const trackers = buildRest6PointTrackers(rig)
+    // 腰トラッカーは直立のまま、頭だけを 20cm 下げて 10cm 前へ出す。背骨は伸び縮みしないので、腰を動かさないと届かない
+    const headPos = trackers.head!.position!.clone().add(new Vector3(0, -0.2, -0.1))
+    trackers.head = { position: headPos, rotation: new Quaternion() }
+
+    applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
+
+    const eyeMid = rig.bones.leftEye
+      .getWorldPosition(new Vector3())
+      .add(rig.bones.rightEye.getWorldPosition(new Vector3()))
+      .multiplyScalar(0.5)
+    expect(eyeMid.distanceTo(headPos)).toBeLessThan(0.001)
+    expect(
+      rig.bones.leftFoot.getWorldPosition(new Vector3()).distanceTo(trackers.leftFoot!.position!),
+    ).toBeLessThan(0.001)
+    expect(
+      rig.bones.rightFoot.getWorldPosition(new Vector3()).distanceTo(trackers.rightFoot!.position!),
+    ).toBeLessThan(0.001)
+    // 頭を優先した分だけ、腰は腰トラッカーから離れる
+    expect(
+      rig.bones.hips.getWorldPosition(new Vector3()).distanceTo(trackers.hips!.position!),
+    ).toBeGreaterThan(0.05)
+  })
+
   it('腰を 95° 前傾（前屈）した状態でも膝が後方へ折れず前方へ曲がる', () => {
     const rig = createFullBodyTestVRM()
     const trackers = buildRest6PointTrackers(rig)
@@ -500,6 +530,8 @@ describe('applyLegIK と applyFullBodyTracking', () => {
 
     trackers.hips = { position: new Vector3(0, 0.85, 0), rotation: forwardBendRot }
     trackers.leftFoot = { position: leftFootPos, rotation: new Quaternion() }
+    // 頭の位置を与えると、目を HMD に重ねるために腰が動く。腰と脚の追従だけを見るので、頭は回転だけにする
+    trackers.head = { position: null, rotation: new Quaternion() }
 
     applyFullBodyTracking(rig.vrm, trackers, { delta: 1 / 60 })
 

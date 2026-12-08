@@ -66,6 +66,8 @@ function createTPoseJointPositions(): Record<WebXRBodyJoint, Vector3> {
 interface MockBodyHarness {
   readonly xr: XRManagerLike
   readonly joints: Partial<Record<WebXRBodyJoint, Vector3>>
+  /** `getCamera()` が返す HMD の位置。書き換えると次の `sample` から反映される */
+  readonly headPosition: Vector3
   setSessionActive(active: boolean): void
   setBodyEnabled(enabled: boolean): void
   setGetPoseBehavior(behavior: 'ok' | 'undefined' | 'throw'): void
@@ -98,6 +100,7 @@ function createMockBodyHarness(
   let bodyEnabled = true
   let getPoseBehavior: 'ok' | 'undefined' | 'throw' = 'ok'
   let inputSources: XRInputSource[] = []
+  const headPosition = new Vector3(0, 1.6, 0)
 
   const body: XRBodyLike = {
     size: 83,
@@ -124,12 +127,13 @@ function createMockBodyHarness(
     getSession: () => (sessionActive ? ({ inputSources } as unknown as XRSession) : null),
     getReferenceSpace: () => ({}) as XRReferenceSpace,
     getFrame: () => xrFrame,
-    getCamera: () => ({ position: new Vector3(0, 1.6, 0), quaternion: new Quaternion() }),
+    getCamera: () => ({ position: headPosition.clone(), quaternion: new Quaternion() }),
   }
 
   return {
     xr,
     joints,
+    headPosition,
     setSessionActive: (active) => {
       sessionActive = active
     },
@@ -619,6 +623,12 @@ describe('createCompositeTrackingSource と applyFullBodyTracking の統合', ()
     harness.joints['left-foot-ball']?.set(-0.1, 0.05, -0.15)
     harness.joints['right-foot-ankle']?.set(0.1, 0.05, 0)
     harness.joints['right-foot-ball']?.set(0.1, 0.05, -0.15)
+    // HMD は基本姿勢の目の位置に置く（目を HMD に重ねるために腰が動くので、体と矛盾しない位置にする）
+    rig.scene.updateMatrixWorld(true)
+    rig.bones.leftEye
+      .getWorldPosition(harness.headPosition)
+      .add(rig.bones.rightEye.getWorldPosition(new Vector3()))
+      .multiplyScalar(0.5)
 
     const webxrSource = createWebXRTrackingSource({
       getXR: () => harness.xr,
@@ -644,6 +654,7 @@ describe('createCompositeTrackingSource と applyFullBodyTracking の統合', ()
     harness.joints['spine-upper']?.set(0, 0.97, 0)
     harness.joints.chest?.set(0, 1.07, 0)
     harness.joints.neck?.set(0, 1.25, 0)
+    harness.headPosition.y -= 0.18
 
     const twistQ = new Quaternion().setFromAxisAngle(Y_AXIS, Math.PI / 6)
     harness.joints['left-scapula']?.set(-0.12, 1.17, 0).applyQuaternion(twistQ)

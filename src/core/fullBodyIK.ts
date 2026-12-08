@@ -103,6 +103,9 @@ const _restHeadVrm = new Vector3()
 const _restEyeVrm = new Vector3()
 const _restSpineVrm = new Vector3()
 const _eyeOffsetWorld = new Vector3()
+const _headEyeOffsetLocal = new Vector3()
+const _currentEyeWorldPos = new Vector3()
+const _hipsShiftedWorldPos = new Vector3()
 const _targetHeadBoneWorldPos = new Vector3()
 const _torsoRootWorldPos = new Vector3()
 const _desiredSpineVec = new Vector3()
@@ -637,6 +640,34 @@ function applyHipsAndHeadUpperBody(
 }
 
 /**
+ * 上半身を解いたあとのアバターの目が `headWorldPos`（HMD）に重なるよう、腰を平行移動する。
+ *
+ * 背骨は長さを変えずに向きだけを頭へ向けるため、体を丸めた姿勢では頭が HMD に届かず、
+ * 視点がアバターの首や胸に埋まる。視点と頭のずれは違和感と酔いに直結するので、
+ * 腰トラッカーとの一致より頭を優先する（かがむと腰がトラッカーから離れる）。
+ * 脚・腕の IK はこのあとに解くので、足と手はトラッカーに届いたままになる。
+ */
+function moveHipsToReachHead(vrm: VRM, hips: Object3D, headWorldPos: Vector3): void {
+  const head = vrm.humanoid?.getNormalizedBoneNode('head')
+  const restHead = getAvatarRestBonePosition(vrm, 'head', _restHeadVrm)
+  const restEye = getAvatarRestEyePosition(vrm, _restEyeVrm)
+  if (!head || !restHead || !restEye) return
+
+  // 正規化ボーンは基本姿勢で回転を持たないので、基本姿勢での頭→目の差がそのまま頭ローカルの目位置になる
+  _headEyeOffsetLocal.copy(restEye).sub(restHead)
+  head.updateWorldMatrix(true, false)
+  head.localToWorld(_currentEyeWorldPos.copy(_headEyeOffsetLocal))
+
+  hips.getWorldPosition(_hipsShiftedWorldPos).add(headWorldPos).sub(_currentEyeWorldPos)
+  if (hips.parent) {
+    hips.parent.updateWorldMatrix(true, false)
+    hips.parent.worldToLocal(_hipsShiftedWorldPos)
+  }
+  hips.position.copy(_hipsShiftedWorldPos)
+  hips.updateMatrixWorld(true)
+}
+
+/**
  * 正規化済みトラッカー（3 点〜11 点 FBT）から VRM 1.0 アバター全体の姿勢（腰・胴・頭・脚・腕・手）を更新する。
  *
  * @param vrm - 対象の VRM 1.0 モデル。
@@ -644,6 +675,8 @@ function applyHipsAndHeadUpperBody(
  * @param options - トラッキング空間、経過時間、3 点フォールバック用の設定。
  * @remarks
  * - `hips` トラッカーがある場合は腰と体幹を実トラッカー基準で駆動する（`chest` があれば胸ボーンも反映）。
+ *   `head` の位置もある場合は、アバターの目が `head` に重なるよう最後に腰を平行移動するため、
+ *   体を丸めた姿勢では腰が `hips` トラッカーから離れる。
  * - `hips` トラッカーが無い場合は 3 点モード（{@link updateBodyYaw} / {@link applyUpperBodyRotation} / {@link updateHipsFromHeadTracking}）へフォールバックする。
  * - `leftFoot` / `rightFoot` がある場合は脚 Two-Bone IK（膝トラッカーがあればポールに使用）と足首回転を適用する。
  */
@@ -724,6 +757,8 @@ export function applyFullBodyTracking(
         headVrmWorldQuat,
       )
     }
+
+    if (headWorldPos) moveHipsToReachHead(vrm, hips, headWorldPos)
   } else {
     // 3 点フォールバック（hips トラッカーが無い構成）
     const restHips = options.initialHipsPos ?? getAvatarRestHipsPosition(vrm, _fallbackRestHipsPos)
