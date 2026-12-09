@@ -1,7 +1,7 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { useThree } from '@react-three/fiber'
 import { useEffect } from 'react'
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three'
+import { useThree } from './r3f'
 
 /** どこに寄って見るか */
 export type CameraFocusTarget = 'body' | 'side' | 'eye' | 'left' | 'right'

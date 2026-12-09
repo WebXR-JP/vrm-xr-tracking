@@ -1,4 +1,4 @@
-import type { VRM } from '@pixiv/three-vrm'
+import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm'
 import { type Object3D, Quaternion, Vector3 } from 'three'
 import {
   applyKneeBend,
@@ -24,36 +24,6 @@ export function clampHipsDropY(headChangeY: number, legLength: number): number {
 // 急な位置変化のしきい値（1フレームで10cm以上の変化はテレポート/ジャンプと判定）
 // 0.1m/frame × 72fps = 7.2 m/s — 自然な頭の動きでは到達しない速度
 export const HEAD_CHANGE_THRESHOLD = 0.1
-
-// キャリブレーション前のポーズ安定待ち
-// Pico等では床原点がセッション開始から遅れて確定することがあり、
-// 確定前のカメラ位置でキャリブレーションするとズレたまま固定される
-export const POSE_STABLE_FRAMES_REQUIRED = 10
-// 床基準でHMDがこの高さ未満なら未確定ポーズとみなす
-export const POSE_PLAUSIBLE_MIN_CAMERA_Y = 0.3
-// フレーム間のY変化がこれ未満なら安定とみなす
-export const POSE_STABILITY_MAX_DELTA = 0.05
-// 'local'等の目線原点ランタイムではカメラYが0付近のままになるため、高さチェックを免除するまでの時間
-export const POSE_PLAUSIBILITY_TIMEOUT_MS = 2000
-
-/**
- * キャリブレーション前のポーズ安定フレーム数を更新する
- * 「HMD高さが妥当」かつ「前フレームから安定」なら加算、崩れたら0に戻す
- * POSE_STABLE_FRAMES_REQUIRED に達したらキャリブレーション実行可能
- */
-export function updatePoseStabilityCount(
-  rawCameraY: number,
-  prevRawCameraY: number | null,
-  elapsedMs: number,
-  currentCount: number,
-): number {
-  const isStable =
-    prevRawCameraY !== null && Math.abs(rawCameraY - prevRawCameraY) < POSE_STABILITY_MAX_DELTA
-  const isPlausible =
-    rawCameraY > POSE_PLAUSIBLE_MIN_CAMERA_Y || elapsedMs >= POSE_PLAUSIBILITY_TIMEOUT_MS
-  if (!isStable || !isPlausible) return 0
-  return currentCount + 1
-}
 
 /**
  * フレーム間の移動量がしきい値を超えているか判定
@@ -117,6 +87,160 @@ const _eyeHeadLocal = new Vector3()
 const _eyeOtherSide = new Vector3()
 const _eyePosed = new Vector3()
 const _eyeRest = new Vector3()
+const _restHipsPos = new Vector3()
+const _restEyeOffset = new Vector3()
+const _restEyeRightOffset = new Vector3()
+const _restBoneOffset = new Vector3()
+const _ancestorOffset = new Vector3()
+const _restEyePos = new Vector3()
+
+function addHipsAncestorOffset(hips: Object3D, scene: Object3D, out: Vector3): void {
+  let ancestor = hips.parent
+  _ancestorOffset.set(0, 0, 0)
+  while (ancestor) {
+    if (ancestor === scene) {
+      out.add(_ancestorOffset)
+      return
+    }
+    _ancestorOffset.add(ancestor.position)
+    ancestor = ancestor.parent
+  }
+}
+
+/**
+ * アバターの基本姿勢（直立）における `hips` ボーンの基準位置を取得する。
+ * `normalizedRestPose` が存在する場合はしゃがみ等で移動した後の現在位置に影響されず基本姿勢の位置を返す。
+ *
+ * @param vrm - 対象の VRM モデル。
+ * @param out - 結果を書き込む先。省略時は新規生成する。
+ * @returns `hips` の基本姿勢位置（親ボーンローカル座標、m）。`hips` が取得できない場合は `null`。
+ */
+export function getAvatarRestHipsPosition(vrm: VRM, out: Vector3 = new Vector3()): Vector3 | null {
+  const restPos = vrm.humanoid?.normalizedRestPose?.hips?.position
+  if (restPos && restPos.length >= 3) {
+    return out.set(restPos[0], restPos[1], restPos[2])
+  }
+  const hips = vrm.humanoid?.getNormalizedBoneNode('hips')
+  if (!hips) return null
+  return out.copy(hips.position)
+}
+
+/**
+ * アバターの基本姿勢（直立・足元 `y = 0`）での目の位置を `vrm.scene` ローカル座標（m）で返す。
+ * 現在のボーン回転・しゃがみ変位・`vrm.scene` のワールド変換には依存しない。
+ *
+ * @param vrm - 対象の VRM モデル。
+ * @param out - 結果を書き込む先。省略時は新規生成する。
+ * @returns `vrm.scene` ローカルの目位置（m）。目ボーンと `head` ボーンがいずれも無い場合は `null`。
+ */
+export function getAvatarRestEyePosition(vrm: VRM, out: Vector3 = new Vector3()): Vector3 | null {
+  const hips = vrm.humanoid?.getNormalizedBoneNode('hips')
+  const leftEye = vrm.humanoid?.getNormalizedBoneNode('leftEye')
+  const rightEye = vrm.humanoid?.getNormalizedBoneNode('rightEye')
+  const head = vrm.humanoid?.getNormalizedBoneNode('head')
+
+  if (hips) {
+    let hasOffset = false
+    if (
+      leftEye &&
+      rightEye &&
+      computeRestOffsetFromHips(leftEye, ZERO, hips, _restEyeOffset) &&
+      computeRestOffsetFromHips(rightEye, ZERO, hips, _restEyeRightOffset)
+    ) {
+      _restEyeOffset.add(_restEyeRightOffset).multiplyScalar(0.5)
+      hasOffset = true
+    } else if (head) {
+      _eyeHeadLocal.set(0, HEAD_TO_EYE_OFFSET, 0)
+      hasOffset = computeRestOffsetFromHips(head, _eyeHeadLocal, hips, _restEyeOffset)
+    }
+
+    if (hasOffset) {
+      const restHips = getAvatarRestHipsPosition(vrm, _restHipsPos)
+      if (restHips) {
+        out.copy(restHips).add(_restEyeOffset)
+        addHipsAncestorOffset(hips, vrm.scene, out)
+        return out
+      }
+    }
+  }
+
+  // フォールバック: hips 不在または目・頭ボーンが hips 配下にない簡易モック等
+  if (leftEye && rightEye) {
+    vrm.scene.updateWorldMatrix(true, false)
+    leftEye.updateWorldMatrix(true, false)
+    rightEye.updateWorldMatrix(true, false)
+    leftEye.getWorldPosition(out)
+    rightEye.getWorldPosition(_restEyeRightOffset)
+    out.add(_restEyeRightOffset).multiplyScalar(0.5)
+    return vrm.scene.worldToLocal(out)
+  }
+
+  if (head) {
+    vrm.scene.updateWorldMatrix(true, false)
+    head.updateWorldMatrix(true, false)
+    head.getWorldPosition(out)
+    vrm.scene.worldToLocal(out)
+    out.y += HEAD_TO_EYE_OFFSET
+    return out
+  }
+
+  return null
+}
+
+/**
+ * アバターの基本姿勢（直立・足元 `y = 0`）における指定ボーンの位置を `vrm.scene` ローカル座標（m）で返す。
+ * 現在のボーン回転・しゃがみ変位・`vrm.scene` のワールド変換には依存しない。
+ *
+ * @param vrm - 対象の VRM モデル。
+ * @param boneName - 計測する正規化ボーン名。
+ * @param out - 結果を書き込む先。省略時は新規生成する。
+ * @returns `vrm.scene` ローカルのボーン位置（m）。対象ボーンが存在しない場合は `null`。
+ */
+export function getAvatarRestBonePosition(
+  vrm: VRM,
+  boneName: VRMHumanBoneName,
+  out: Vector3 = new Vector3(),
+): Vector3 | null {
+  const bone = vrm.humanoid?.getNormalizedBoneNode(boneName)
+  if (!bone) return null
+
+  const hips = vrm.humanoid?.getNormalizedBoneNode('hips')
+  if (hips && computeRestOffsetFromHips(bone, ZERO, hips, _restBoneOffset)) {
+    const restHips = getAvatarRestHipsPosition(vrm, _restHipsPos)
+    if (restHips) {
+      out.copy(restHips).add(_restBoneOffset)
+      addHipsAncestorOffset(hips, vrm.scene, out)
+      return out
+    }
+  }
+
+  // フォールバック: hips 不在または対象ボーンが hips 配下にない簡易モック等
+  vrm.scene.updateWorldMatrix(true, false)
+  bone.updateWorldMatrix(true, false)
+  bone.getWorldPosition(out)
+  return vrm.scene.worldToLocal(out)
+}
+
+/**
+ * WebXR 参照空間のフロア基準カメラワールド位置から、基本姿勢の目位置に対する頭の相対移動量
+ * （`vrm.scene` ローカル座標、m）を求める。
+ * キャリブレーションを行わず、空間スケール適用後のカメラ位置と基本姿勢の目位置の差をそのまま返す。
+ *
+ * @param vrm - 対象の VRM モデル。
+ * @param cameraWorldPosition - ワールド空間での XR カメラ位置（m）。
+ * @param out - 結果を書き込む先。省略時は新規生成する。
+ * @returns {@link updateHipsFromHeadTracking} の `relativeHeadChange` にそのまま渡せる差分ベクトル。計算不能時は `null`。
+ */
+export function computeHeadOffsetFromRestPose(
+  vrm: VRM,
+  cameraWorldPosition: Vector3,
+  out: Vector3 = new Vector3(),
+): Vector3 | null {
+  const restEye = getAvatarRestEyePosition(vrm, _restEyePos)
+  if (!restEye) return null
+  vrm.scene.updateWorldMatrix(true, false)
+  return vrm.scene.worldToLocal(out.copy(cameraWorldPosition)).sub(restEye)
+}
 
 /**
  * 腰から見た目の位置を、いまの姿勢（outPosed）と基本姿勢（outRest）で求める

@@ -12,25 +12,6 @@ export function extractCameraWorldYaw(cameraRotation: Quaternion, tempEuler: Eul
   return tempEuler.y
 }
 
-/**
- * ワールド座標オフセットをローカル座標に変換する（bodyYawの逆回転を適用）
- * @param worldOffset ワールド座標のオフセット
- * @param bodyYaw プレイヤーのbody yaw（ラジアン）
- * @returns ローカル座標のオフセット
- */
-export function worldToLocalOffset(
-  worldOffset: { x: number; y: number; z: number },
-  bodyYaw: number,
-): { x: number; y: number; z: number } {
-  const cosYaw = Math.cos(-bodyYaw)
-  const sinYaw = Math.sin(-bodyYaw)
-  return {
-    x: worldOffset.x * cosYaw - worldOffset.z * sinYaw,
-    y: worldOffset.y,
-    z: worldOffset.x * sinYaw + worldOffset.z * cosYaw,
-  }
-}
-
 /** 目ボーンがない場合の頭から目線までの推定距離（m）。腰の位置合わせ（tracking.ts）でも使う */
 export const HEAD_TO_EYE_OFFSET = 0.15
 
@@ -60,26 +41,11 @@ export function getAvatarEyeWorldPosition(vrm: VRM): Vector3 {
 }
 
 /**
- * XROriginのオフセットを計算
- * カメラをアバターの目の位置に移動させるためのオフセット
- */
-export function calculateXROriginOffset(
-  eyeWorldPos: Vector3,
-  cameraPosition: Vector3,
-): { x: number; y: number; z: number } {
-  return {
-    x: eyeWorldPos.x - cameraPosition.x,
-    y: eyeWorldPos.y - cameraPosition.y,
-    z: eyeWorldPos.z - cameraPosition.z,
-  }
-}
-
-/**
  * HMDトランスフォームからXROriginのワールド座標を逆算
  * @param cameraRotation カメラのワールド回転
  * @param cameraPosition カメラのワールド位置
  * @param hmdTransform HMDのローカルトランスフォーム
- * @param scale XROriginグループのスケール（heightRatio、デフォルト1）
+ * @param scale XROriginグループの空間スケール（デフォルト1）
  * @returns XROriginのワールド位置と回転（HMDがなければundefined）
  */
 export function calculateXROriginWorld(

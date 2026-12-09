@@ -1,7 +1,7 @@
 {
   "name": "@webxr-jp/vrm-xr-tracking",
   "version": "0.6.0",
-  "description": "Drive a VRM 1.0 avatar from WebXR head and controller tracking (arm IK, hips and crouch, calibration, finger curl) for three.js",
+  "description": "Drive a VRM 1.0 avatar from WebXR head and controller tracking (arm IK, hips and crouch, spatial scale, finger curl) for three.js",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -13,6 +13,10 @@
     "./react": {
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react/index.js"
+    },
+    "./react-r3f9": {
+      "types": "./dist/react-r3f9/index.d.ts",
+      "import": "./dist/react-r3f9/index.js"
     }
   },
   "files": [
@@ -55,16 +59,12 @@
   "peerDependencies": {
     "@pixiv/three-vrm": "^3.0.0",
     "@pixiv/three-vrm-animation": "^3.0.0",
-    "@react-three/fiber": "^9.0.0",
-    "@react-three/xr": "^6.0.0",
+    "@react-three/fiber": "^9.0.0 || ^10.0.0-alpha.0",
     "react": "^19.0.0",
     "three": ">=0.176.0"
   },
   "peerDependenciesMeta": {
     "@react-three/fiber": {
-      "optional": true
-    },
-    "@react-three/xr": {
       "optional": true
     },
     "react": {
@@ -77,19 +77,19 @@
     "@iwer/devui": "^1.1.2",
     "@pixiv/three-vrm": "^3.5.5",
     "@pixiv/three-vrm-animation": "^3.5.5",
-    "@react-three/drei": "^10.7.7",
-    "@react-three/fiber": "^9.6.1",
-    "@react-three/xr": "^6.6.31",
+    "@react-three/drei": "11.0.0-alpha.8",
+    "@react-three/fiber": "10.0.0-alpha.6",
+    "@react-three/xr": "^6.6.32",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.3",
-    "@types/three": "^0.185.1",
+    "@types/three": "^0.187.0",
     "@types/webxr": "^0.5.24",
     "@vitejs/plugin-react": "^5.1.4",
     "iwer": "^2.8.0",
     "jsdom": "^29.1.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "three": "^0.185.1",
+    "three": "^0.187.0",
     "typescript": "^6.0.3",
     "vite": "^7.3.6",
     "vitest": "^4.1.10"

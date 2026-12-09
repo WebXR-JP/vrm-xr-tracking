@@ -1,6 +1,6 @@
 import type { VRM } from '@pixiv/three-vrm'
 import { createVRMAnimationClip, type VRMAnimation } from '@pixiv/three-vrm-animation'
-import { AnimationClip, Euler, Matrix4, type Object3D, Quaternion, Vector3 } from 'three'
+import { AnimationClip, Euler, type Object3D, Quaternion, Vector3 } from 'three'
 
 // 回転分散の比率（Y軸回転のみ）
 export const ROTATION_DISTRIBUTION = {
@@ -9,121 +9,20 @@ export const ROTATION_DISTRIBUTION = {
   head: 0.6, // 60%
 } as const
 
-// デフォルトの足の長さ（キャリブレーション前のフォールバック）
+// デフォルトの足の長さ（脚ボーンが取得できない場合のフォールバック）
 export const DEFAULT_LEG_LENGTH = 0.8
 
-// コントローラーの回転オフセット（VRM の T ポーズとコントローラーの grip の姿勢の差を補正）
-// VRM 1.0 はアバターが +Z を向くため、Y 軸の回転は左 45°・右 -45°
-export const CONTROLLER_ROTATION_OFFSET_LEFT = new Quaternion().setFromEuler(
-  new Euler(Math.PI, Math.PI / 4, -Math.PI / 2, 'ZYX'),
-)
-export const CONTROLLER_ROTATION_OFFSET_RIGHT = new Quaternion().setFromEuler(
-  new Euler(Math.PI, -Math.PI / 4, Math.PI / 2, 'ZYX'),
-)
-
-// ハンドトラッキング用の回転オフセット（wrist ジョイントの向きから、手のボーンの向きへ）
-// この後にコントローラーと同じ CONTROLLER_ROTATION_OFFSET_* を掛けるので、その分を打ち消しておく。
-// grip を経由して合わせると、コントローラーのオフセットに入っている「握った棒の傾き」の 45° まで
-// 手に掛かり、T ポーズで指先が前に 45° 曲がる。なので T ポーズで直接合わせる。
-//
-// T ポーズ（ユーザーは -Z を向き、腕を真横・手のひらを下）での wrist の向き（WebXR の仕様:
-// -Z が指先の方、-Y が手のひらの外）と、そのときのアバターの手（VRM 1.0 は +Z 向きなので
-// アバターは Y 軸に 180° 回っている。正規化ボーンは T ポーズで回転なし）から求める
-const _basis = new Matrix4()
-function quatFromBasis(x: Vector3, y: Vector3, z: Vector3): Quaternion {
-  return new Quaternion().setFromRotationMatrix(_basis.makeBasis(x, y, z))
-}
-/** T ポーズでの wrist ジョイントの向き（右手は指先が +X、左手は -X） */
-export const TPOSE_WRIST_RIGHT = quatFromBasis(
-  new Vector3(0, 0, 1),
-  new Vector3(0, 1, 0),
-  new Vector3(-1, 0, 0),
-)
-export const TPOSE_WRIST_LEFT = quatFromBasis(
-  new Vector3(0, 0, -1),
-  new Vector3(0, 1, 0),
-  new Vector3(1, 0, 0),
-)
-/** T ポーズでのアバターの手のボーンのワールドの向き（アバターが Y 軸に 180° 回っている） */
-const TPOSE_HAND = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI)
-
-/** wrist · offset · コントローラーのオフセット が T ポーズで TPOSE_HAND になる offset */
-function handTrackingOffset(tposeWrist: Quaternion, controllerOffset: Quaternion): Quaternion {
-  return tposeWrist
-    .clone()
-    .invert()
-    .multiply(TPOSE_HAND)
-    .multiply(controllerOffset.clone().invert())
-}
-export const HAND_TRACKING_ROTATION_OFFSET_LEFT = handTrackingOffset(
-  TPOSE_WRIST_LEFT,
-  CONTROLLER_ROTATION_OFFSET_LEFT,
-)
-export const HAND_TRACKING_ROTATION_OFFSET_RIGHT = handTrackingOffset(
-  TPOSE_WRIST_RIGHT,
-  CONTROLLER_ROTATION_OFFSET_RIGHT,
-)
-
 /**
- * コントローラーの握りの中心（gripSpace の原点）が、手首から中指の付け根までのどのあたりにあるか。
- * gripSpace の原点は「握りこぶしの中心」なので、手首をそこへ合わせると手が前に出る
+ * 正規化座標（ユーザー前方が `-Z` の直立 T ポーズ）から VRM 1.0 ボーン座標（アバター前方が `+Z`）への変換回転。
+ * Y 軸に π 回転する。
  */
-export const GRIP_PALM_RATIO = 0.75
-
-/** 中指の付け根のボーンが無いアバターでの、手首から中指の付け根までの長さ（m） */
-export const DEFAULT_PALM_LENGTH = 0.08
-
-/**
- * 手首から握りの中心までのベクトルを、手のボーンのローカル座標で求める
- * 正規化ボーンは基本姿勢の回転が単位なので、子ボーンの position がそのまま手のローカルの向きになる
- * @param hand 手首のボーン（position は前腕からのずれ＝手の伸びる向き）
- * @param middleProximal 中指の付け根のボーン（無いアバターもある）
- */
-export function getGripLocalOffset(
-  hand: Object3D,
-  middleProximal: Object3D | null | undefined,
-  out: Vector3,
-): Vector3 {
-  if (middleProximal) return out.copy(middleProximal.position).multiplyScalar(GRIP_PALM_RATIO)
-  return out
-    .copy(hand.position)
-    .normalize()
-    .multiplyScalar(DEFAULT_PALM_LENGTH * GRIP_PALM_RATIO)
-}
-
-/**
- * 握りの中心の位置から手首の位置を求める
- * @param gripWorldPos 握りの中心（ワールド）
- * @param handWorldQuat 手のボーンのワールド回転
- * @param gripLocalOffset 手首から握りの中心まで（手のローカル、getGripLocalOffset）
- * @param worldScale 手のボーンのワールドのスケール
- */
-export function gripToWristPosition(
-  gripWorldPos: Vector3,
-  handWorldQuat: Quaternion,
-  gripLocalOffset: Vector3,
-  worldScale: number,
-  out: Vector3,
-): Vector3 {
-  // out と gripWorldPos が同じでもよいよう、ずれは別の Vector3 で求める
-  const shift = _gripShift
-    .copy(gripLocalOffset)
-    .multiplyScalar(worldScale)
-    .applyQuaternion(handWorldQuat)
-  return out.copy(gripWorldPos).sub(shift)
-}
-
-/** 左右のコントローラー回転オフセットを取得する */
-export function getControllerRotationOffset(isLeft: boolean): Quaternion {
-  return isLeft ? CONTROLLER_ROTATION_OFFSET_LEFT : CONTROLLER_ROTATION_OFFSET_RIGHT
-}
+export const VRM_FACING_OFFSET = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI)
 
 // 再利用するオブジェクト（パフォーマンス最適化）
 const _tempVec = new Vector3()
 const _tempVec2 = new Vector3()
 const _tempVec3 = new Vector3()
 const _tempQuat = new Quaternion()
-const _gripShift = new Vector3()
 
 // 足のボーン名パターン（アニメーションから抽出する対象）
 // 例: Normalized_J_Bip_L_UpperLeg, Normalized_J_Bip_R_UpperLeg
@@ -178,6 +77,7 @@ export function computeGravityBasedPoleVector(
 
 /**
  * Two-Bone IKを解決する
+ * @param poleHintWorldPos 肘の目安となるワールド位置（省略時や縮退時は重力ベースのポールベクトルを使う）
  */
 export function solveTwoBoneIK(
   upperArm: Object3D,
@@ -186,6 +86,7 @@ export function solveTwoBoneIK(
   targetWorldPos: Vector3,
   isLeftArm: boolean,
   sceneWorldQuat: Quaternion,
+  poleHintWorldPos?: Vector3 | null,
 ): void {
   upperArm.quaternion.identity()
   upperArm.updateMatrixWorld(true)
@@ -216,7 +117,15 @@ export function solveTwoBoneIK(
 
   const targetDir = shoulderToTarget.clone().normalize()
 
-  const poleDir = computeGravityBasedPoleVector(
+  let poleDir: Vector3 | null = null
+  if (poleHintWorldPos) {
+    const toPole = poleHintWorldPos.clone().sub(upperArmWorldPos)
+    toPole.addScaledVector(targetDir, -toPole.dot(targetDir))
+    if (toPole.lengthSq() >= 1e-4) {
+      poleDir = toPole.normalize()
+    }
+  }
+  poleDir ??= computeGravityBasedPoleVector(
     upperArmWorldPos,
     targetWorldPos,
     isLeftArm,
@@ -275,24 +184,20 @@ export function solveTwoBoneIK(
 }
 
 /**
- * gripのワールド回転をボーンのローカル回転に変換して適用
+ * ワールド回転をボーンのローカル回転に変換して適用する。
+ *
+ * @param bone - 対象のボーン。
+ * @param worldQuat - 適用するワールド回転。
  */
-export function applyGripRotationToBone(
-  bone: Object3D,
-  gripWorldQuat: Quaternion,
-  offset: Quaternion,
-): void {
+export function applyWorldRotationToBone(bone: Object3D, worldQuat: Quaternion): void {
   if (!bone.parent) {
-    bone.quaternion.copy(gripWorldQuat).multiply(offset)
+    bone.quaternion.copy(worldQuat)
     return
   }
 
-  const parentWorldQuat = new Quaternion()
-  bone.parent.getWorldQuaternion(parentWorldQuat)
-  parentWorldQuat.invert()
-
-  const localQuat = gripWorldQuat.clone().premultiply(parentWorldQuat).multiply(offset)
-  bone.quaternion.copy(localQuat)
+  bone.parent.getWorldQuaternion(_tempQuat)
+  _tempQuat.invert()
+  bone.quaternion.copy(worldQuat).premultiply(_tempQuat)
 }
 
 /**

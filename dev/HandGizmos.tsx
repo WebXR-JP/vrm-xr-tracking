@@ -1,9 +1,10 @@
 import type { VRM } from '@pixiv/three-vrm'
-import { useFrame } from '@react-three/fiber'
 import { type RefObject, useMemo, useRef } from 'react'
 import { ArrowHelper, Color, type InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three'
-import { useVRControllerPositions } from '../src/react'
+import { xrLocalToWorldPosition } from '../src'
+import { useTrackingInput, useWebXRTrackingSource } from '../src/react'
 import { SIDES, type Side } from './poses'
+import { getXRManager, useFrame } from './r3f'
 import type { SimFrame } from './simulation'
 
 /** 左右それぞれの、アバターの手と本当の手の向きの差（度） */
@@ -11,7 +12,9 @@ export type HandMetrics = Record<Side, { finger: number; palm: number } | null>
 
 type Props = {
   vrm: VRM
+  gripToWristOffset: number
   simRef: RefObject<SimFrame | null>
+  spatialScale: number
   onMetrics: (metrics: HandMetrics) => void
 }
 
@@ -26,6 +29,8 @@ const METRICS_INTERVAL = 0.25
 
 const _handQuat = new Quaternion()
 const _handPos = new Vector3()
+const _inputPos = new Vector3()
+const _jointPos = new Vector3()
 const _finger = new Vector3()
 const _palm = new Vector3()
 const _inputFinger = new Vector3()
@@ -61,8 +66,9 @@ interface SideArrows {
  *
  * アバターの手は正規化ボーンの向きから（VRM 1.0 の手は右が -X、左が +X に伸び、手のひらは -Y）
  */
-export function HandGizmos({ vrm, simRef, onMetrics }: Props) {
-  const transformsRef = useVRControllerPositions()
+export function HandGizmos({ vrm, gripToWristOffset, simRef, spatialScale, onMetrics }: Props) {
+  const webxrSource = useWebXRTrackingSource({ gripToWristOffset })
+  const frameRef = useTrackingInput([webxrSource])
   const jointsRef = useRef<InstancedMesh>(null)
   const elapsedRef = useRef(0)
   const lastMetricsRef = useRef('')
@@ -84,39 +90,36 @@ export function HandGizmos({ vrm, simRef, onMetrics }: Props) {
   )
 
   useFrame((state, delta) => {
-    const sim = state.gl.xr.isPresenting ? null : simRef.current
+    const sim = getXRManager(state)?.isPresenting ? null : simRef.current
     const metrics: HandMetrics = { left: null, right: null }
+    const trackingSpace = { scale: spatialScale }
     let jointCount = 0
 
     for (const side of SIDES) {
       const set = arrows[side]
       const simHand = sim?.hands[side] ?? null
-      const live = sim
+      const livePose = sim
         ? null
-        : side === 'left'
-          ? transformsRef.current.leftController
-          : transformsRef.current.rightController
-      const transform = simHand?.transform ?? live ?? null
+        : (frameRef.current?.trackers[side === 'left' ? 'leftHand' : 'rightHand'] ?? null)
+      const pose = simHand?.pose ?? livePose
       const bone = vrm.humanoid.getNormalizedBoneNode(side === 'left' ? 'leftHand' : 'rightHand')
       const raw = vrm.humanoid.getRawBoneNode(side === 'left' ? 'leftHand' : 'rightHand')
-      const visible = !!transform && !!bone && !!raw
+      const visible = !!pose?.position && !!pose?.rotation && !!bone && !!raw
       for (const arrow of Object.values(set)) arrow.visible = visible
-      if (!transform || !bone || !raw) continue
+      if (!pose?.position || !pose?.rotation || !bone || !raw) continue
 
-      // 本当の手: シミュレーションならその向き、XR のハンドトラッキングなら仕様どおりの wrist から
+      // 本当の手: シミュレーションならその向き、XR 入力なら正規化済み姿勢（T ポーズで左 -X・右 +X、手のひら -Y）から
       if (simHand?.finger && simHand.palm) {
         _inputFinger.copy(simHand.finger)
         _inputPalm.copy(simHand.palm)
-      } else if (transform.isHandTracking) {
-        _inputFinger.set(0, 0, -1).applyQuaternion(transform.rotation)
-        _inputPalm.set(0, -1, 0).applyQuaternion(transform.rotation)
       } else {
-        set.inputFinger.visible = false
-        set.inputPalm.visible = false
+        _inputFinger.set(side === 'left' ? -1 : 1, 0, 0).applyQuaternion(pose.rotation)
+        _inputPalm.set(0, -1, 0).applyQuaternion(pose.rotation)
       }
-      set.inputFinger.position.copy(transform.position)
+      xrLocalToWorldPosition(pose.position, trackingSpace, _inputPos)
+      set.inputFinger.position.copy(_inputPos)
       set.inputFinger.setDirection(_inputFinger)
-      set.inputPalm.position.copy(transform.position)
+      set.inputPalm.position.copy(_inputPos)
       set.inputPalm.setDirection(_inputPalm)
 
       bone.getWorldQuaternion(_handQuat)
@@ -138,7 +141,8 @@ export function HandGizmos({ vrm, simRef, onMetrics }: Props) {
       const mesh = jointsRef.current
       for (const joint of simHand?.joints ?? []) {
         if (!mesh || jointCount >= MAX_JOINTS) break
-        mesh.setMatrixAt(jointCount++, _matrix.makeTranslation(joint))
+        _jointPos.copy(joint).multiplyScalar(spatialScale)
+        mesh.setMatrixAt(jointCount++, _matrix.makeTranslation(_jointPos))
       }
     }
 
