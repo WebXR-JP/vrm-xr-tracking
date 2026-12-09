@@ -135,8 +135,31 @@ const calibratedSource = useCalibratedTrackingSource(composite)
 const frameRef = useTrackingInput([calibratedSource])
 ```
 
-- デバイス名と部位の対応は `roleMap` で変えられます（`parseTrackerRoleMapSpec('hips=#1,leftFoot=#6')` の `#N` は `WiVRn Generic Tracker #N` の略）
-- 回転はトラッカー本体の向きなので、次の節のキャリブレーション（`calibrate()`）を通してから使います
+- `roleMap` はデバイス名 → 部位の表で、部位ヒントとして使います（`parseTrackerRoleMapSpec('hips=#1,leftFoot=#6')` の `#N` は `WiVRn Generic Tracker #N` の略）。表に無いトラッカーは、次の節の割り当てで部位を決めます
+- 回転はトラッカー本体の向きなので、キャリブレーション（`calibrate()`）を通してから使います
+
+### 任意のトラッカーを部位へ割り当てる
+
+部位を知らないトラッカー（VIVE Tracker など）は、デバイス単位の入力（`DeviceTrackingSource`）を割り当て層で部位に当てて使います。部位は次の優先順で決まります。
+
+1. 手動の割り当て（`store.assign(key, role)`。`role` を `null` にするとそのトラッカーを使わない）
+2. デバイスの部位ヒント（`roleMap` など、runtime やデバイスが知っている部位）
+3. 自動割り当て（`store.autoAssign(...)`。T ポーズのトラッカー位置をアバターの期待位置と突き合わせる）
+
+```tsx
+const assignmentStore = useState(() => createTrackerAssignmentStore())[0]
+const native = useXRiftNativeTrackerSource({ getAssignment: assignmentStore.getAssignment })
+const assignment = useTrackerAssignment(assignmentStore) // UI 表示用
+
+// T ポーズのタイミングで: 部位を推定し、次のフレームで calibrate() する
+const devices = native.getDeviceFrame()?.devices ?? []
+const head = calibratedSource.getRawFrame()?.trackers.head
+if (head?.position) assignmentStore.autoAssign(vrm, devices, head, { spatialScale })
+```
+
+- 自動割り当ての結果が入力ソースに反映されるのは次の `sample()` からです。キャリブレーションは 1 フレーム待ってから行います
+- 割り当ては JSON にそのまま保存できます。読み戻すときは `parseTrackerAssignment()` で検証してから `store.setAssignment()` に渡します
+- xrift-native 以外の経路は、`DeviceTrackingSource` を実装して `createAssignedTrackingSource(source, getAssignment)` で包みます
 
 ### 6 点以上トラッキング時のトラッカーキャリブレーション
 

@@ -31,6 +31,7 @@ export {
   useSpatialScale,
   useUserHeight,
 } from '../react/useSpatialScale.js'
+export { useTrackerAssignment } from '../react/useTrackerAssignment.js'
 export {
   type TrackerCalibrationState,
   type UseTrackerCalibrationOptions,

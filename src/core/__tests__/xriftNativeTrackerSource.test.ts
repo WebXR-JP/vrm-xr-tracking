@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { XRManagerLike } from '../webxrSource.js'
 import {
+  createXRiftNativeDeviceSource,
   createXRiftNativeTrackerSource,
   hasXRiftNativeTrackers,
   parseTrackerRoleMapSpec,
@@ -107,6 +108,42 @@ describe('createXRiftNativeTrackerSource', () => {
         }),
     })
     expect(throwing.sample(1 / 90)).toBeNull()
+  })
+})
+
+describe('createXRiftNativeDeviceSource', () => {
+  it('名前とシリアルの組をキーにし、表にある名前には部位ヒントを付け、同じキーは先の 1 台だけ返す', () => {
+    const poses = [
+      { ...pose('Tracker', [0, 1, 0], [0, 0, 0, 1]), serial: 'A' },
+      { ...pose('Tracker', [0, 2, 0], [0, 0, 0, 1]), serial: 'B' },
+      { ...pose('Tracker', [0, 3, 0], [0, 0, 0, 1]), serial: 'B' },
+      { ...pose('WiVRn Generic Tracker #1', [0, 1, 0], [0, 0, 0, 1]), serial: '' },
+    ]
+    const source = createXRiftNativeDeviceSource({
+      getXR: () => fakeXR({ xriftGetTrackers: () => poses }),
+    })
+
+    const devices = source.sample(1 / 90)?.devices ?? []
+    expect(devices.map((d) => [d.key, d.roleHint])).toEqual([
+      ['Tracker (A)', undefined],
+      ['Tracker (B)', undefined],
+      ['WiVRn Generic Tracker #1', 'hips'],
+    ])
+    expect(devices[1].pose.position?.y).toBe(2)
+  })
+})
+
+describe('createXRiftNativeTrackerSource の割り当て', () => {
+  it('getAssignment の手動の割り当てが表の部位ヒントより優先する', () => {
+    const poses = [{ ...pose('WiVRn Generic Tracker #1', [0, 1, 0], [0, 0, 0, 1]), serial: '' }]
+    const source = createXRiftNativeTrackerSource({
+      getXR: () => fakeXR({ xriftGetTrackers: () => poses }),
+      getAssignment: () => ({
+        'WiVRn Generic Tracker #1': { origin: 'manual', role: 'chest' },
+      }),
+    })
+
+    expect(Object.keys(source.sample(1 / 90)?.trackers ?? {})).toEqual(['chest'])
   })
 })
 

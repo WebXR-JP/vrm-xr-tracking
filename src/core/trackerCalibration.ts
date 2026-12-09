@@ -162,7 +162,7 @@ const _up = new Vector3()
 const _restEyeVrm = new Vector3()
 const _restBoneVrm = new Vector3()
 const _expectedPos = new Vector3()
-const _groundOrigin = new Vector3()
+const _bodyHeadingQuat = new Quaternion()
 const _headingQuat = new Quaternion()
 const _invRawRot = new Quaternion()
 const _offsetVec = new Vector3()
@@ -253,6 +253,89 @@ export function extractHeadingYaw(rotation: Quaternion): number {
 }
 
 /**
+ * キャリブレーション時の立ち位置。トラッキング空間で、アバターの基本姿勢をどこにどの向きで重ねるかを表す。
+ */
+export interface CalibrationBodyFrame {
+  /** 水平正面の yaw（rad、トラッキング空間 `-Z` 正面が `0`） */
+  readonly referenceYaw: number
+  /** トラッキング空間のスケール倍率（`avatarHeight / userHeight`） */
+  readonly spatialScale: number
+  /** アバターの足元原点のトラッキング空間位置（m、`y = 0`） */
+  readonly groundOrigin: Vector3
+}
+
+/**
+ * 頭の姿勢から、直立 T ポーズで立っているユーザーの立ち位置を求める。
+ *
+ * @param vrm - 対象の VRM 1.0 モデル。目の高さと前後位置を頭の位置に合わせるのに使う。
+ * @param head - 頭の姿勢。位置が無ければ原点に、回転が無ければ `-Z` 正面に立っているとみなす。
+ * @param options - 空間スケールと明示 yaw。明示 yaw は頭の回転より優先する。
+ * @returns 新しく生成した立ち位置。
+ */
+export function resolveCalibrationBodyFrame(
+  vrm: VRM,
+  head: TrackerPose | undefined,
+  options?: Pick<CalibrateTrackersOptions, 'spatialScale' | 'referenceYaw'>,
+): CalibrationBodyFrame {
+  const spatialScale = resolveSpatialScale(options?.spatialScale)
+  const referenceYaw =
+    typeof options?.referenceYaw === 'number' && Number.isFinite(options.referenceYaw)
+      ? options.referenceYaw
+      : head?.rotation
+        ? extractHeadingYaw(head.rotation)
+        : 0
+  _headingQuat.setFromAxisAngle(Y_AXIS, referenceYaw)
+
+  const groundOrigin = new Vector3()
+  const headPos = head?.position
+  if (headPos) {
+    const restEyeVrm = getAvatarRestEyePosition(vrm, _restEyeVrm)
+    if (restEyeVrm) {
+      // VRM (+Z 前, +X 左) -> トラッキング空間 (-Z 前, -X 左) へ変換し空間スケールで割る
+      _expectedPos
+        .set(
+          -restEyeVrm.x / spatialScale,
+          restEyeVrm.y / spatialScale,
+          -restEyeVrm.z / spatialScale,
+        )
+        .applyQuaternion(_headingQuat)
+      groundOrigin.set(headPos.x - _expectedPos.x, 0, headPos.z - _expectedPos.z)
+    } else {
+      groundOrigin.set(headPos.x, 0, headPos.z)
+    }
+  }
+  return { referenceYaw, spatialScale, groundOrigin }
+}
+
+/**
+ * 立ち位置に重ねたアバターの基本姿勢（T ポーズ）で、部位に対応するボーンがあるはずの位置を求める。
+ *
+ * @param vrm - 対象の VRM 1.0 モデル。
+ * @param role - 部位。
+ * @param body - {@link resolveCalibrationBodyFrame} で求めた立ち位置。
+ * @param out - 結果を書き込む先。
+ * @returns トラッキング空間の位置（m）を書き込んだ `out`。部位に対応するボーンが無いときは `null`。
+ */
+export function getExpectedTrackerPosition(
+  vrm: VRM,
+  role: TrackerRole,
+  body: CalibrationBodyFrame,
+  out: Vector3,
+): Vector3 | null {
+  const restBoneVrm = getTargetBoneRestPosition(vrm, role, _restBoneVrm)
+  if (!restBoneVrm) return null
+  _bodyHeadingQuat.setFromAxisAngle(Y_AXIS, body.referenceYaw)
+  return out
+    .set(
+      -restBoneVrm.x / body.spatialScale,
+      restBoneVrm.y / body.spatialScale,
+      -restBoneVrm.z / body.spatialScale,
+    )
+    .applyQuaternion(_bodyHeadingQuat)
+    .add(body.groundOrigin)
+}
+
+/**
  * 6 点以上のトラッキング状態で直立 T ポーズを取ったときの身体トラッカーの装着オフセットを計算する。
  *
  * @param vrm - 対象の VRM 1.0 モデル。
@@ -271,36 +354,10 @@ export function calibrateTrackers(
 ): TrackerCalibrationData | null {
   if (!canCalibrateTrackers(trackers, options)) return null
 
-  const spatialScale = resolveSpatialScale(options?.spatialScale)
   const roles = options?.roles ?? DEFAULT_CALIBRATION_ROLES
-  const referenceYaw =
-    typeof options?.referenceYaw === 'number' && Number.isFinite(options.referenceYaw)
-      ? options.referenceYaw
-      : trackers.head?.rotation
-        ? extractHeadingYaw(trackers.head.rotation)
-        : 0
-
+  const body = resolveCalibrationBodyFrame(vrm, trackers.head, options)
+  const { referenceYaw, spatialScale } = body
   _headingQuat.setFromAxisAngle(Y_AXIS, referenceYaw)
-
-  const headPos = trackers.head?.position
-  if (headPos) {
-    const restEyeVrm = getAvatarRestEyePosition(vrm, _restEyeVrm)
-    if (restEyeVrm) {
-      // VRM (+Z 前, +X 左) -> トラッキング空間 (-Z 前, -X 左) へ変換し空間スケールで割る
-      _expectedPos
-        .set(
-          -restEyeVrm.x / spatialScale,
-          restEyeVrm.y / spatialScale,
-          -restEyeVrm.z / spatialScale,
-        )
-        .applyQuaternion(_headingQuat)
-      _groundOrigin.set(headPos.x - _expectedPos.x, 0, headPos.z - _expectedPos.z)
-    } else {
-      _groundOrigin.set(headPos.x, 0, headPos.z)
-    }
-  } else {
-    _groundOrigin.set(0, 0, 0)
-  }
 
   const offsets: Partial<Record<TrackerRole, TrackerBoneOffset>> = {}
   let calibratedCount = 0
@@ -313,17 +370,7 @@ export function calibrateTrackers(
     let rotationOffset: Quaternion | null = null
 
     if (pose.position) {
-      const restBoneVrm = getTargetBoneRestPosition(vrm, role, _restBoneVrm)
-      if (!restBoneVrm) continue
-
-      _expectedPos
-        .set(
-          -restBoneVrm.x / spatialScale,
-          restBoneVrm.y / spatialScale,
-          -restBoneVrm.z / spatialScale,
-        )
-        .applyQuaternion(_headingQuat)
-        .add(_groundOrigin)
+      if (!getExpectedTrackerPosition(vrm, role, body, _expectedPos)) continue
 
       if (pose.rotation) {
         _invRawRot.copy(pose.rotation).normalize().invert()

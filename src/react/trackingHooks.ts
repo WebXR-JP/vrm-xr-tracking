@@ -98,7 +98,7 @@ export interface TrackingHooks {
   /**
    * R3F のフレーム状態を接続した xrift-native のトラッカー入力ソース（`XRFrame.xriftGetTrackers`）を返すフック。
    *
-   * @param options - ソース名やデバイス名 → 部位の表。`roleMap` は再レンダーごとに動的に反映される。
+   * @param options - ソース名、部位ヒントにするデバイス名 → 部位の表、割り当て。`roleMap` と `getAssignment` は再レンダーごとに動的に反映される。
    * @returns `createXRiftNativeTrackerSource` のソース。API が無いブラウザでは常に `null` を返す。
    * @remarks
    * 同一コンポーネント内で {@link TrackingHooks.useTrackingInput} に渡す場合は、本フックを {@link TrackingHooks.useTrackingInput} より前に呼び出すこと。
@@ -212,6 +212,7 @@ export function createTrackingHooks(useInputFrame: UseInputFrame): TrackingHooks
             ? roleMap()
             : (roleMap ?? WIVRN_PICO_TRACKER_ROLE_MAP)
         },
+        getAssignment: () => optionsRef.current?.getAssignment?.() ?? null,
       }),
     )
 

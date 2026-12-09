@@ -6,6 +6,7 @@ export {
   useSpatialScale,
   useUserHeight,
 } from './useSpatialScale.js'
+export { useTrackerAssignment } from './useTrackerAssignment.js'
 export {
   type TrackerCalibrationState,
   type UseTrackerCalibrationOptions,

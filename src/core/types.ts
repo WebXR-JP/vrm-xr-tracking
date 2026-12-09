@@ -102,3 +102,52 @@ export interface FingerCurlData {
   /** 指の開き（対応ソースがある場合のみ。無ければ開かない） */
   spread?: Partial<Record<'left' | 'right', FingerSpread>>
 }
+
+/**
+ * 部位を決める前のトラッカー 1 台分の姿勢。
+ *
+ * @remarks
+ * 回転はトラッカー本体の向きそのもので、{@link TrackerPose} の T ポーズ正規化規約には従わない。
+ */
+export interface DeviceTrackerPose {
+  /**
+   * 接続順や runtime によらずトラッカーを指す識別子（シリアルがあればシリアル）。
+   * 部位の割り当ての保存キーになる。
+   */
+  readonly key: string
+  /** 表示用の名前（runtime が付けたデバイス名など） */
+  readonly name: string
+  /** トラッキング空間ローカルの姿勢（m） */
+  readonly pose: TrackerPose
+  /**
+   * runtime やデバイス側が知っている部位。部位を知らないデバイスでは省略する。
+   * ユーザーが手で決めた割り当てより優先度が低い。
+   */
+  readonly roleHint?: TrackerRole
+}
+
+/** 1 フレーム分の、部位を決める前のトラッカー一覧 */
+export interface DeviceTrackingFrame {
+  /** 姿勢が有効なトラッカー。同じ `key` は 1 つまで */
+  readonly devices: readonly DeviceTrackerPose[]
+}
+
+/**
+ * 部位を決めずにトラッカーの姿勢をデバイス単位で供給するソース。
+ *
+ * @remarks
+ * 部位を決めるのは割り当て層（`createAssignedTrackingSource`）の責務で、実装者は {@link DeviceTrackerPose.roleHint} 以外で部位を決めない。
+ */
+export interface DeviceTrackingSource {
+  /** 識別・デバッグ用の名前 */
+  readonly id: string
+  /**
+   * 現フレームのトラッカー一覧を取得する。
+   *
+   * @param delta - 前フレームからの経過時間（秒）。
+   * @returns トラッカー一覧。非アクティブのときは `null`。返却オブジェクトは次の呼び出しで書き換わることがある。
+   */
+  sample(delta: number): DeviceTrackingFrame | null
+  /** ソースが保持する購読やリソースを解放する */
+  dispose?(): void
+}
