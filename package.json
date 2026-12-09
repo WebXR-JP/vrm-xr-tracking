@@ -13,6 +13,10 @@
     "./react": {
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react/index.js"
+    },
+    "./react-r3f9": {
+      "types": "./dist/react-r3f9/index.d.ts",
+      "import": "./dist/react-r3f9/index.js"
     }
   },
   "files": [
@@ -55,7 +59,7 @@
   "peerDependencies": {
     "@pixiv/three-vrm": "^3.0.0",
     "@pixiv/three-vrm-animation": "^3.0.0",
-    "@react-three/fiber": "^10.0.0-alpha.0",
+    "@react-three/fiber": "^9.0.0 || ^10.0.0-alpha.0",
     "react": "^19.0.0",
     "three": ">=0.176.0"
   },
