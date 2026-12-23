@@ -120,6 +120,14 @@ export const MOTIONS: readonly Motion[] = [
     const headPitch = (ramp(t, 0.5, 1.5) - ramp(t, 3, 3.6)) * 80 * DEG
     return { headPitch, headOffset: computeHeadChange(headPitch, true).toArray(), right: DOWN }
   }),
+  motion('under', '真下を越えてのぞき込む（95°）', 4, (t) => {
+    const headPitch = (ramp(t, 0.5, 1.5) - ramp(t, 3, 3.6)) * 95 * DEG
+    return { headPitch, headOffset: computeHeadChange(headPitch, true).toArray(), right: DOWN }
+  }),
+  motion('spin', '素早く回る（毎秒 540°）', 4, (t) => {
+    const yaw = -Math.min(Math.max(t - 0.5, 0), 2) * 540 * DEG
+    return { headYaw: yaw, bodyYaw: yaw, right: DOWN }
+  }),
   motion('crouch', 'しゃがむ', 5, (t) => {
     const k = ramp(t, 0.5, 2) - ramp(t, 3.5, 4.5)
     const hand: HandSpec = { ...READY, position: [0.2, 1.08 - 0.65 * k, -0.35] }

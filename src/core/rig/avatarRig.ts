@@ -11,6 +11,7 @@ import {
   resolveTargetBodyYaw,
 } from './bodyYaw.js'
 import { createFootPose, type FootPose, Footsteps } from './footsteps.js'
+import { createHeadPose, resolveHeadPose } from './heading.js'
 import { LegSolver } from './leg.js'
 import { normalizeAngle } from './math.js'
 import { type RigSkeleton, readSkeleton, SIDES, type Side } from './skeleton.js'
@@ -32,6 +33,11 @@ export interface AvatarRigInput {
   rightHand: ControllerTransform | null
   /** スティックなどで移動しているか。true の間、脚はアニメーションの足の動きに合わせる */
   isMoving: boolean
+  /**
+   * 飛んでいる・跳んでいるなど、足が床に着いていないか（省くと false）。
+   * true の間は、足を床に残さず体に付いていかせる
+   */
+  isAirborne?: boolean
   /**
    * 座っているときの腰の高さ（vrm.scene のローカル）。座っていなければ null。
    * 座っている間は体を正面に向けたままにし、脚はアニメーションに任せる
@@ -63,12 +69,15 @@ const _pullBack = new Vector3()
 const _forward = new Vector3()
 const _up = new Vector3()
 const _hipsQuat = new Quaternion()
+const _head = createHeadPose()
+const _headInHips = new Quaternion()
 const _hipsPos = new Vector3()
 const _standingHips = new Vector3()
 const _pos = new Vector3()
 const _quat = new Quaternion()
 const _sceneQuatInverse = new Quaternion()
 const _kneeForward = new Vector3()
+const _rootShift = new Vector3()
 
 /**
  * HMD と両手の 3 点から、VRM の全身の姿勢を作る
@@ -103,6 +112,9 @@ export class AvatarRig {
   private hasAnimatedLegs = false
   /** 最後に分かった頭の動き（reset の後、まだ分かっていなければ null） */
   private lastHeadOffset: Vector3 | null = null
+  /** 前のフレームの vrm.scene の位置（ワールド） */
+  private readonly lastRoot = new Vector3()
+  private hasLastRoot = false
 
   constructor(
     private readonly vrm: VRM,
@@ -151,6 +163,7 @@ export class AvatarRig {
     this.footsteps.reset()
     for (const side of SIDES) this.arms[side]?.reset()
     this.lastHeadOffset = null
+    this.hasLastRoot = false
   }
 
   /**
@@ -173,8 +186,11 @@ export class AvatarRig {
 
     const isSeated = input.seatedHipsHeight !== null
     const hands = this.toLocalHands(input)
-    const yaw = this.updateBodyYaw(input, hands, isSeated, delta)
+    resolveHeadPose(input.headYaw, input.headPitch, input.headRoll, _head)
+    this.keepFeetInWorld(input)
+    const yaw = this.updateBodyYaw(_head.yaw, input.isMoving, hands, isSeated, delta)
     _hipsQuat.setFromAxisAngle(Y_AXIS, yaw)
+    _headInHips.copy(_hipsQuat).invert().multiply(_head.rotation)
 
     // 座っている人は頭が下がるのが普通なので、下がった分ではしゃがませない
     if (input.headOffset) {
@@ -188,9 +204,10 @@ export class AvatarRig {
     solveSpine(
       skeleton,
       {
-        yaw: normalizeAngle(input.headYaw - yaw),
-        pitch: input.headPitch,
-        roll: input.headRoll,
+        headRotation: _headInHips,
+        yaw: normalizeAngle(_head.yaw - yaw),
+        pitch: _head.pitch,
+        roll: _head.roll,
         crouchLean: headOffset ? computeCrouchLean(-headOffset.y, skeleton.legLength) : 0,
       },
       bend,
@@ -204,6 +221,20 @@ export class AvatarRig {
       return
     }
     this.updateLegs(skeleton, input, headOffset, delta)
+  }
+
+  /**
+   * vrm.scene が動いた分だけ足を戻し、床の同じ場所に残す。
+   * 部屋の中を歩いた分で vrm.scene を動かしても、足が一緒に滑らず踏み替えて付いていくように。
+   * スティックでの移動中と、足が床に着いていない間は、体と一緒に運ぶ
+   */
+  private keepFeetInWorld(input: AvatarRigInput): void {
+    const { scene } = this.vrm
+    if (this.hasLastRoot && !input.isMoving && !input.isAirborne) {
+      this.footsteps.shift(scene.worldToLocal(_rootShift.copy(this.lastRoot)).setY(0))
+    }
+    this.lastRoot.setFromMatrixPosition(scene.matrixWorld)
+    this.hasLastRoot = true
   }
 
   /** ワールドの手を vrm.scene のローカルに直す */
@@ -223,7 +254,8 @@ export class AvatarRig {
   }
 
   private updateBodyYaw(
-    input: AvatarRigInput,
+    headYaw: number,
+    isMoving: boolean,
     hands: Record<Side, ControllerTransform | null>,
     isSeated: boolean,
     delta: number,
@@ -231,12 +263,12 @@ export class AvatarRig {
     if (isSeated) return this.bodyYaw.update(0, null, true, delta)
     // 移動中は、手の向きに関係なく進む向き（頭の向き）へ体を向ける
     const target = resolveTargetBodyYaw(
-      input.headYaw,
+      headYaw,
       hands.left?.position ?? null,
       hands.right?.position ?? null,
-      input.isMoving ? 0 : this.bodyTurn.handWeight,
+      isMoving ? 0 : this.bodyTurn.handWeight,
     )
-    return this.bodyYaw.update(target, input.headYaw, input.isMoving, delta)
+    return this.bodyYaw.update(target, headYaw, isMoving, delta)
   }
 
   /**
@@ -255,9 +287,8 @@ export class AvatarRig {
     if (eyeOffsetFromHips(skeleton, _hipsQuat, _eye)) _eye.sub(this.restEye)
     else _eye.set(0, 0, 0)
 
-    const lookDown = computeTorsoBendProgress(input.headPitch, bend)
-    // 頭の前と上を足した向きの水平成分は、真下を向いても頭の向いている方位を指す
-    _quat.setFromAxisAngle(Y_AXIS, input.headYaw)
+    const lookDown = computeTorsoBendProgress(_head.pitch, bend)
+    _quat.setFromAxisAngle(Y_AXIS, _head.yaw)
     _pullBack.set(0, 0, -lookDown * bend.pullBack).applyQuaternion(_quat)
 
     // 背中を曲げた分で腰が立ち姿勢より上がると足が浮くので、上げるのは頭が実際に上がった分まで
@@ -319,7 +350,8 @@ export class AvatarRig {
       home.rotation.copy(_hipsQuat)
     }
     if (input.isMoving) this.readWalkFeet(skeleton)
-    this.footsteps.update(this.homeFeet, input.isMoving ? this.walkFeet : null, delta)
+    const airborneFeet = input.isAirborne ? this.homeFeet : null
+    this.footsteps.update(this.homeFeet, input.isMoving ? this.walkFeet : airborneFeet, delta)
 
     _hipsPos.copy(skeleton.hips.position)
     for (const side of SIDES) {

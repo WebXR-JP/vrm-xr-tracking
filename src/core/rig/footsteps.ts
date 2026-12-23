@@ -13,6 +13,11 @@ const STEP_DURATION = 0.25
 const STEP_LIFT = 0.07
 /** 動く側・回る側の足から先に出すための、点数の上乗せ。逆の足から出すと脚が交差する */
 const LEADING_FOOT_BONUS = 0.3
+/**
+ * 足と体の向きの差の上限。素早く振り返ると踏み替えが間に合わず、差が 180° に近づくと膝の向きが裏返る。
+ * 超えた分は、つま先を滑らせて体に付いていかせる
+ */
+const MAX_FOOT_TWIST = 80 * DEG
 /** 片足がここまで進んだら、もう片方の足を上げてよい */
 const NEXT_STEP_PROGRESS = 0.75
 /** 足を置く場所がこれより離れたら、踏み替えずに移す（テレポートなど） */
@@ -74,9 +79,19 @@ export class Footsteps {
     this.isInitialized = false
   }
 
+  /** 足の座標の基準（vrm.scene）が動いた分を打ち消し、足を床の同じ場所に残す */
+  shift(offset: Vector3): void {
+    for (const side of SIDES) {
+      const foot = this.feet[side]
+      foot.position.add(offset)
+      foot.from.position.add(offset)
+      this.lastHome[side].position.add(offset)
+    }
+  }
+
   /**
    * @param home まっすぐ立ったときに足を置く場所
-   * @param walk 歩きのクリップの足。移動していなければ null
+   * @param walk 足を床に固定せず、なめらかに合わせ続ける先（歩きのクリップの足など）。固定するなら null
    */
   update(home: Record<Side, FootPose>, walk: Record<Side, FootPose> | null, delta: number): void {
     if (!this.isInitialized || this.isFarFromHome(home)) {
@@ -101,6 +116,7 @@ export class Footsteps {
     this.updateStillTime(home, delta)
     for (const side of SIDES) this.advanceStep(side, home[side], delta)
     this.startSteps(home)
+    for (const side of SIDES) this.limitTwist(this.feet[side], home[side])
   }
 
   private plant(side: Side, pose: FootPose): void {
@@ -151,6 +167,8 @@ export class Footsteps {
     const foot = this.feet[side]
     if (foot.progress === null) return
     foot.progress = Math.min(1, foot.progress + delta / STEP_DURATION)
+    // 上げ始めの向きから補間するので、上限はそちらに掛ける。掛けないと、差が 180° を越えたとき逆回りになる
+    this.limitTwist(foot.from, home)
     // 踏み替えている間も体は動くので、下ろす場所は毎フレームの足を置く場所にする
     const eased = smoothstep(0, 1, foot.progress)
     foot.position.lerpVectors(foot.from.position, home.position, eased)
@@ -187,6 +205,11 @@ export class Footsteps {
     const other = this.feet[next === 'left' ? 'right' : 'left']
     if (other.progress !== null && other.progress < NEXT_STEP_PROGRESS) return
     this.beginStep(this.feet[next])
+  }
+
+  private limitTwist(foot: FootPose, home: FootPose): void {
+    const angle = foot.rotation.angleTo(home.rotation)
+    if (angle > MAX_FOOT_TWIST) foot.rotation.slerp(home.rotation, 1 - MAX_FOOT_TWIST / angle)
   }
 
   /** 体が動いた側・回った側の足なら +、反対の足なら − */

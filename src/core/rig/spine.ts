@@ -25,6 +25,8 @@ export function computeCrouchLean(headDrop: number, legLength: number): number {
 export interface SpinePose {
   /** 体（腰）から見た頭の向き */
   yaw: number
+  /** 頭の回転（腰のローカル）。背骨がどう曲がっても、頭は必ずこの向きになる */
+  headRotation: Quaternion
   /** 下向きが正 */
   pitch: number
   roll: number
@@ -33,7 +35,6 @@ export interface SpinePose {
 
 const _euler = new Euler()
 const _torso = new Quaternion()
-const _headTarget = new Quaternion()
 
 /**
  * 背骨から頭までの回転を書く。腰から見た頭の向きは、必ず入力どおりになる
@@ -66,8 +67,7 @@ export function solveSpine(skeleton: RigSkeleton, pose: SpinePose, bendConfig: T
   write(neck, (pitch - applied) * bendConfig.neckShare, YAW_SHARE.neck, NECK_ROLL_SHARE)
 
   if (!head) return
-  _headTarget.setFromEuler(_euler.set(pitch, yaw, roll, 'YXZ'))
-  head.quaternion.copy(torso.invert()).multiply(_headTarget)
+  head.quaternion.copy(torso.invert()).multiply(pose.headRotation)
 }
 
 const _q = new Quaternion()

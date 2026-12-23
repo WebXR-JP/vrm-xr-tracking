@@ -85,6 +85,19 @@ describe('AvatarRig: 体の向き', () => {
     expect(rig.currentBodyYaw).toBeLessThan(60 * DEG)
   })
 
+  it.each([95, -95])('頭を上下に %d° 傾けて真下・真上を越えても、体は回らない', (degrees) => {
+    const { vrm, get } = createTestVRM()
+    const rig = new AvatarRig(vrm)
+    for (let i = 0; i <= 144; i++) {
+      const pitch = Math.min(1, i / 72) * degrees * DEG
+      const rotation = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), pitch)
+      const euler = new Euler().setFromQuaternion(rotation, 'YXZ')
+      rig.update(input({ headYaw: euler.y, headPitch: euler.x, headRoll: euler.z }), FRAME)
+      expect(Math.abs(rig.currentBodyYaw)).toBeLessThan(1e-3)
+      expect(Math.abs(get('chest').quaternion.y)).toBeLessThan(1e-3)
+    }
+  })
+
   it('座っている間は体を座席の正面に向ける', () => {
     const { vrm } = createTestVRM()
     const rig = new AvatarRig(vrm)
@@ -219,6 +232,19 @@ describe('AvatarRig: 脚', () => {
     expect(worldPos('leftFoot').y).toBeCloseTo(FLOOR, 2)
   })
 
+  it('素早く回り続けても、太ももが急に裏返らない', () => {
+    const { vrm, get } = createTestVRM()
+    const rig = new AvatarRig(vrm)
+    let previous: Quaternion | null = null
+    for (let i = 0; i < 216; i++) {
+      const headYaw = normalizeAngle(i * FRAME * 540 * DEG)
+      rig.update(input({ headYaw, headOffset: new Vector3(0, -0.1, 0) }), FRAME)
+      const thigh = get('hips').quaternion.clone().multiply(get('leftUpperLeg').quaternion)
+      if (previous) expect(thigh.angleTo(previous)).toBeLessThan(30 * DEG)
+      previous = thigh
+    }
+  })
+
   it.each([0.02, 0.1, 0.3, 0.6])('頭が %d m 下がっても足は床に残り、膝は前へ曲がる', (drop) => {
     const { vrm, worldPos } = createTestVRM()
     const rig = new AvatarRig(vrm)
@@ -319,6 +345,42 @@ describe('AvatarRig: 脚', () => {
     expect(get('leftUpperLeg').quaternion.angleTo(animated)).toBeGreaterThan(0.1)
     rig.beforeAnimation()
     expect(get('leftUpperLeg').quaternion.angleTo(animated)).toBeLessThan(1e-6)
+  })
+
+  it('部屋の中を歩いた分を vrm.scene の移動で渡しても、頭の動きで渡したときと同じ姿勢になる', () => {
+    const byHead = createTestVRM()
+    const byRoot = createTestVRM()
+    byRoot.scene.rotation.y = 40 * DEG
+    byRoot.scene.scale.setScalar(0.8)
+    const headRig = new AvatarRig(byHead.vrm)
+    const rootRig = new AvatarRig(byRoot.vrm)
+    for (let i = 0; i < 200; i++) {
+      const walked = new Vector3(0.3, 0, 1).multiplyScalar(Math.min(i / 100, 1))
+      headRig.update(input({ headOffset: walked }), FRAME)
+      byRoot.scene.position
+        .copy(walked)
+        .multiplyScalar(0.8)
+        .applyQuaternion(byRoot.scene.quaternion)
+      rootRig.update(input(), FRAME)
+      for (const name of ['hips', 'leftFoot', 'rightFoot', 'leftLowerLeg', 'rightLowerLeg']) {
+        const expected = byHead.worldPos(name)
+        const actual = byRoot.worldPos(name)
+        expected.multiplyScalar(0.8).applyQuaternion(byRoot.scene.quaternion)
+        expect(actual.distanceTo(expected)).toBeLessThan(1e-4)
+      }
+    }
+  })
+
+  it('浮いている間は足を床に残さず、向きを変えても踏み替えずに付いていく', () => {
+    const { vrm, scene, worldPos } = createTestVRM()
+    const rig = new AvatarRig(vrm)
+    run(rig, input({ isAirborne: true }), 0.5)
+    const height = worldPos('leftFoot').y
+    run(rig, input({ isAirborne: true, headYaw: 60 * DEG }), 1, () => {
+      scene.position.x += 5 * FRAME
+      expect(Math.abs(worldPos('leftFoot').y - height)).toBeLessThan(0.01)
+      expect(Math.abs(worldPos('leftFoot').x - scene.position.x)).toBeLessThan(0.2)
+    })
   })
 
   it('遠くへ移ったら、踏み替えずに足を移す', () => {
