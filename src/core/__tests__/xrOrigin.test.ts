@@ -84,7 +84,13 @@ describe('xrOriginUtils', () => {
       const result = worldToLocalOffset(offset, Math.PI / 2)
       expect(result.x).toBeCloseTo(0)
       expect(result.y).toBeCloseTo(0)
-      expect(result.z).toBeCloseTo(-1)
+      expect(result.z).toBeCloseTo(1)
+    })
+
+    it('体の回転を掛けると、元のワールドのずれに戻る', () => {
+      const { x, y, z } = worldToLocalOffset({ x: 1, y: 2, z: 3 }, 0.7)
+      const world = new Vector3(x, y, z).applyAxisAngle(new Vector3(0, 1, 0), 0.7)
+      expect(world.distanceTo(new Vector3(1, 2, 3))).toBeLessThan(1e-9)
     })
 
     it('bodyYaw=πで180度回転変換される', () => {

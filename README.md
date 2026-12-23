@@ -26,6 +26,37 @@ peerDependencies: `three`, `@pixiv/three-vrm`, `@pixiv/three-vrm-animation`。
 
 ## 使い方
 
+### 全身をまとめて動かす（AvatarRig）
+
+HMD と両手の 3 点から、体の向き・背骨・腕・脚までまとめて動かします。新しく使うときはこちらを使ってください。
+
+```ts
+const rig = new AvatarRig(vrm)
+
+// 毎フレーム
+rig.beforeAnimation()
+mixer.update(delta) // 脚の歩き・座りのアニメーション（無ければ省いてよい）
+rig.update(
+  {
+    headYaw, headPitch, headRoll, // extractHeadRotationFromCamera の値
+    headOffset, // 頭が基準の位置からどれだけ動いたか（vrm.scene のローカル）
+    leftHand, rightHand, // 手の位置と向き（ワールド）。見えていなければ null
+    isMoving, // スティックなどで移動しているか
+    isAirborne, // 飛んでいる・跳んでいるか（省略可）
+    seatedHipsHeight: null, // 座っているときは腰の高さ
+  },
+  delta,
+)
+vrm.update(delta)
+```
+
+- **体の向き**: 頭に少し遅れて付いていきます。小さく見回しただけでは回しません。25° を超えるか、10° を超えて 0.5 秒続いたら、頭の向きまで回し切ります。値は `new AvatarRig(vrm, { bodyTurn: { … } })` で変えられます（既定は `DEFAULT_BODY_TURN`）
+- **脚**: 足を床に固定し、体が離れたら片足ずつ踏み替えます。部屋の中を歩いた分で `vrm.scene` を動かしても（`headOffset` をその分減らす）、足は床に残って踏み替えます
+- VR に入ったとき・キャリブレーションし直したとき・全身のアニメーションを再生していた間は `rig.reset()` を呼びます
+- 動きは確認ページの `/motion.html` で、これまでの関数と並べて見比べられます（`dev/public/local/sample.vrm` か `?vrm=<URL>`）
+
+### 部位ごとの関数を組み合わせる
+
 ```tsx
 import {
   applyArmIKFromTransform,
