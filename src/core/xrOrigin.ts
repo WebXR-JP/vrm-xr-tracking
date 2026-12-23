@@ -22,8 +22,9 @@ export function worldToLocalOffset(
   worldOffset: { x: number; y: number; z: number },
   bodyYaw: number,
 ): { x: number; y: number; z: number } {
-  const cosYaw = Math.cos(-bodyYaw)
-  const sinYaw = Math.sin(-bodyYaw)
+  // 体の回転（Y 軸回りに bodyYaw）の逆を掛ける
+  const cosYaw = Math.cos(bodyYaw)
+  const sinYaw = Math.sin(bodyYaw)
   return {
     x: worldOffset.x * cosYaw - worldOffset.z * sinYaw,
     y: worldOffset.y,
